@@ -1,0 +1,15 @@
+# Swift Package Manager
+.build/
+
+# Assembled app bundle
+build/
+
+# Xcode / SwiftPM per-user state
+.swiftpm/
+*.xcuserstate
+
+# macOS
+.DS_Store
+
+# Local agent settings
+.claude/

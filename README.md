@@ -1,0 +1,136 @@
+# MeetingScribe
+
+A native macOS app that records meetings and transcribes them with ElevenLabs
+Scribe v2, with speaker naming and manual correction of misattributed lines.
+
+A prototype — it works, but it is not hardened for daily use. See *Known
+limitations*. The user interface is in Swedish.
+
+## Building and running
+
+```bash
+./build.sh && open build/MeetingScribe.app
+```
+
+Requires macOS 15+ and Xcode. The build takes a few seconds. There is no
+prebuilt release: the app is ad-hoc signed, so it has to be built locally.
+
+## First run
+
+1. Open **MeetingScribe → Settings** (⌘,) and paste your ElevenLabs API key.
+   It is stored in the login keychain, never on disk and never in this repo.
+   Keys are created at <https://elevenlabs.io> under your account settings.
+2. Press **Spela in möte** (record meeting). macOS will ask for microphone and
+   screen-recording permission — both are needed, the latter to capture system
+   audio.
+3. Grant them, restart the app, and record.
+
+## Permissions and rebuilds
+
+macOS ties a permission grant to the app's **code identity**, not to its path
+or name. `build.sh` therefore signs with an explicit *designated requirement*
+based on the bundle id, so that every build of the app counts as the same
+identity — grants survive rebuilds.
+
+Without that requirement, TCC falls back on the binary's hash as the identity,
+and each `./build.sh` produces what TCC sees as an entirely new app. The result
+is confusing: the toggle in System Settings → Privacy & Security stays **on**,
+yet the app is denied anyway, silently ("Failed to match existing code
+requirement" in the tccd log). Toggling it off and on does not help, because it
+applies to the old identity.
+
+If permissions still end up in a broken state (e.g. grants made before a
+signing change), reset them so you get a normal dialog instead of a silent
+denial:
+
+```bash
+tccutil reset All se.gradientvibe.meetingscribe
+```
+
+`RESET_TCC=1 ./build.sh` does the same as part of the build. Note that system
+audio has its own TCC service (`AudioCapture`, "System Audio Recording") in
+addition to `Microphone` and `ScreenCapture` — `All` covers all three.
+
+A certificate-based identity (Apple Development, or self-signed in Keychain
+Access) works too; in that case replace `--sign -` with `--sign "<certificate
+name>"` in `build.sh`.
+
+## How it works
+
+**Recording.** Both the microphone and system audio are captured through a
+single `SCStream` from ScreenCaptureKit. This is deliberate: two independent
+audio engines each have their own clock and can drift apart by several seconds
+over an hour-long meeting, which ruins speaker separation. With a shared stream
+the tracks cannot drift. They are written to separate files and mixed afterwards
+into mono 48 kHz AAC, aligned against each other using the timestamp of the
+first buffer.
+
+System audio is needed because participants in a video call are only audible
+through the speakers — without it, only you are captured.
+
+**Transcription.** The audio is uploaded to ElevenLabs `scribe_v2` with
+`diarize=true` and word-level timestamps. Words are grouped into lines that
+break on speaker change, on a pause longer than 1.5 s, and at sentence
+boundaries once a line has run past 20 s — otherwise a monologue becomes a
+single unreadable block.
+
+**Speaker naming.** The right-hand panel lists the speakers with their talk time
+and line count. Type a name and it propagates through the whole transcript and
+into the exports. Names are tied to the ElevenLabs speaker id, so re-transcribing
+the same meeting keeps them.
+
+Right-clicking a line moves it to a different speaker. This is not cosmetic:
+diarization regularly gets short interjections wrong ("Okay.", "Right"),
+assigning them to whoever is speaking around them. The plus button creates an
+extra speaker to move lines to, for someone the model did not find.
+
+## Files
+
+Meetings are stored in `~/Library/Application Support/MeetingScribe/Meetings/<uuid>/`
+as `audio.m4a` and `meeting.json`. The JSON is readable and easy to process
+further. Text and SRT export are in the toolbar.
+
+## Self-test
+
+Runs the entire chain except audio capture itself — the mixer, the API client,
+segment grouping, storage and the exports:
+
+```bash
+ELEVENLABS_API_KEY=sk_... ./build/MeetingScribe.app/Contents/MacOS/MeetingScribe --selftest audiofile.m4a
+```
+
+Without an audio file the API step is skipped and the rest still runs.
+
+## Known limitations
+
+- **The interface has not been visually reviewed.** The logic is verified by the
+  self-test, but nobody has looked at the layout in use.
+- **No pause** while recording, only start and stop.
+- **No recovery after a crash.** If the app closes mid-recording the raw tracks
+  remain as `mic.caf`/`system.caf` in the meeting folder, but they are not mixed
+  automatically.
+- **The upload shows no progress bar**, only a spinner. An hour-long meeting
+  takes a bit over two minutes.
+- **The audio leaves your machine.** Everything is sent to ElevenLabs. For
+  sensitive material, use a local pipeline (e.g. KB-Whisper) instead.
+- **Ad-hoc signed**, so not notarized and not distributable to others without
+  re-signing.
+
+## Structure
+
+```
+Sources/MeetingScribe/
+  MeetingScribeApp.swift          launch, dispatch to self-test or UI
+  SelfTest.swift                  headless checks
+  Models/Meeting.swift            meeting, segments, speaker names
+  Audio/CaptureSession.swift      ScreenCaptureKit, mic + system audio
+  Audio/AudioMixer.swift          offline mixdown to mono AAC
+  Network/ElevenLabsClient.swift  upload and segment grouping
+  Network/KeychainStore.swift     API key in the keychain
+  Store/MeetingStore.swift        library, recording, transcription, export
+  Views/                          the interface
+```
+
+## License
+
+MIT — see [LICENSE](LICENSE).

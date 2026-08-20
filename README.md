@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="Resources/logo.png" alt="MeetingScribe" width="380">
+</p>
+
 # MeetingScribe
 
 A native macOS app that records meetings and transcribes them with ElevenLabs

@@ -30,8 +30,8 @@ final class MeetingStore: ObservableObject {
     /// device (BlackHole) instead of system audio. See README, "Call mode".
     @AppStorage("callMode") var callMode: Bool = false
     @AppStorage("callDeviceUID") var callDeviceUID: String = "BlackHole2ch_UID"
-    /// Call mode: boost for playing the call on the headset, in dB.
-    @AppStorage("monitorGainDB") var monitorGainDB: Int = 12
+    /// Call mode: maximum automatic boost for playing the call on the headset, in dB.
+    @AppStorage("monitorMaxGainDB") var monitorGainDB: Int = 36
 
     private var session: CaptureSession?
     private var recordingMeetingID: Meeting.ID?
@@ -152,6 +152,10 @@ final class MeetingStore: ObservableObject {
         }
 
         do {
+            if callMode {
+                try? "started \(Date())\nrouting at start: \(readiness.routingSnapshot())\n".write(
+                    to: folder.appendingPathComponent("diagnostics-start.txt"), atomically: true, encoding: .utf8)
+            }
             try await session.start(captureSystemAudio: captureSystemAudio,
                                     captureMicrophone: captureMicrophone,
                                     callDeviceUID: callMode ? callDeviceUID : nil)
@@ -188,6 +192,13 @@ final class MeetingStore: ObservableObject {
         callLevel = 0
 
         let result = await session.stop()
+        var diag: [String] = callMode ? [
+            "stopped \(Date())",
+            "routing at stop: \(readiness.routingSnapshot())",
+            "callDevice: \(session.lastDeviceDiagnostics ?? "none")",
+            "mic: \(session.micDiagnostics)",
+            "offsets: system=\(result.systemOffset) mic=\(result.micOffset)",
+        ] : []
         self.session = nil
         recordingMeetingID = nil
 
@@ -207,8 +218,29 @@ final class MeetingStore: ObservableObject {
             let duration = try AudioMixer.mix(tracks: tracks, to: output)
             meeting.duration = duration
             save(meeting)
-            // The per-source files are only intermediates.
-            for track in tracks { try? FileManager.default.removeItem(at: track.url) }
+            if callMode {
+                // Keep the raw tracks of the latest call for troubleshooting;
+                // drop those of earlier calls (about 25 MB a minute).
+                diag.append("tracks: " + tracks.map { $0.url.lastPathComponent }.joined(separator: ", "))
+                diag.append("gains dB: \(AudioMixer.lastGainsDB)")
+                for track in tracks {
+                    if let file = try? AVAudioFile(forReading: track.url) {
+                        diag.append("\(track.url.lastPathComponent): \(String(format: "%.1f", Double(file.length) / file.processingFormat.sampleRate)) s, speech \(AudioMixer.speechLevelDB(of: file).map { String(format: "%.1f dB", $0) } ?? "none")")
+                    }
+                }
+                try? diag.joined(separator: "\n").write(
+                    to: directory(for: meeting).appendingPathComponent("diagnostics.txt"),
+                    atomically: true, encoding: .utf8)
+                for other in meetings where other.id != meeting.id {
+                    for name in ["system.caf", "mic.caf"] {
+                        try? FileManager.default.removeItem(
+                            at: directory(for: other).appendingPathComponent(name))
+                    }
+                }
+            } else {
+                // The per-source files are only intermediates.
+                for track in tracks { try? FileManager.default.removeItem(at: track.url) }
+            }
         } catch {
             meeting.state = .failed
             meeting.errorMessage = error.localizedDescription

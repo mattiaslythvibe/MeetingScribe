@@ -24,6 +24,12 @@ final class CaptureSession: NSObject, SCStreamDelegate, SCStreamOutput, @uncheck
     private var deviceCapture: DeviceCapture?
     /// Device-capture counters from the last stop(), for the capture test.
     private(set) var lastDeviceDiagnostics: String?
+    /// Microphone counters (buffers, peak), for the call diagnostics.
+    private var micBuffers = 0
+    private var micPeak: Float = 0
+    var micDiagnostics: String {
+        queue.sync { "buffers=\(micBuffers) peak=\(String(format: "%.4f", micPeak))" }
+    }
     private var systemFile: AVAudioFile?
     private var micFile: AVAudioFile?
     private var systemFirstPTS: CMTime?
@@ -168,6 +174,10 @@ final class CaptureSession: NSObject, SCStreamDelegate, SCStreamOutput, @uncheck
                     micFile = try Self.makeFile(at: micURL, format: pcm.format)
                 }
                 try micFile?.write(from: pcm)
+                micBuffers += 1
+                if let data = pcm.floatChannelData?[0] {
+                    for i in 0..<Int(pcm.frameLength) { micPeak = max(micPeak, abs(data[i])) }
+                }
                 publishLevel(from: pcm)
             }
         } catch {

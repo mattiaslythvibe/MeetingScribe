@@ -5,9 +5,10 @@ import CoreAudio
 /// that is routed into BlackHole for recording — the in-app version of
 /// `tools/call/call-monitor`.
 ///
-/// Gain (default +12 dB) with a soft limiter, because macOS ducks this
-/// playback while the call uses the headset's own microphone, and the volume
-/// keys control BlackHole rather than the headset while BlackHole is the output.
+/// Automatic gain, up to a maximum (Settings, default +36 dB), with a soft
+/// limiter: a call reaches BlackHole around -50 dBFS, macOS ducks this playback
+/// while the call uses the headset's own microphone, and the volume keys
+/// control BlackHole rather than the headset while BlackHole is the output.
 final class CallMonitor: @unchecked Sendable {
 
     private let lock = NSLock()
@@ -58,7 +59,8 @@ final class CallMonitor: @unchecked Sendable {
 
         let oe = AVAudioEngine()
         try select(output, on: oe.outputNode.audioUnit)
-        let gain = self.gain
+        let maxGain = self.gain
+        let agc = AutoGain(maxGain: maxGain, sampleRate: Float(playFormat.sampleRate))
         let source = AVAudioSourceNode(format: playFormat) { _, _, frames, list -> OSStatus in
             let buffers = UnsafeMutableAudioBufferListPointer(list)
             guard let l = buffers[0].mData?.assumingMemoryBound(to: Float.self),
@@ -66,6 +68,7 @@ final class CallMonitor: @unchecked Sendable {
                     .assumingMemoryBound(to: Float.self) else { return noErr }
             let n = Int(frames)
             ring.read(l, r, n)
+            let gain = agc.gain(forBlock: l, r, n)
             for i in 0..<n {
                 l[i] = softLimit(l[i] * gain)
                 if r != l { r[i] = softLimit(r[i] * gain) }
@@ -119,6 +122,35 @@ final class CallMonitor: @unchecked Sendable {
                                           kAudioUnitScope_Global, 0, &id,
                                           UInt32(MemoryLayout<AudioDeviceID>.size))
         guard status == noErr else { throw DeviceCapture.CaptureError.cannotSelectDevice(status) }
+    }
+}
+
+/// Slow automatic gain: follows the recent peak (about 2 s memory) and aims it
+/// at -9 dBFS, never above `maxGain`. Falls quickly when the call gets louder,
+/// rises slowly, and holds during silence so pauses are not pumped up.
+private final class AutoGain: @unchecked Sendable {
+    private let maxGain: Float
+    private let decay: Float
+    private var envelope: Float = 0
+    private var current: Float = 1
+    private let target: Float = 0.35
+
+    init(maxGain: Float, sampleRate: Float) {
+        self.maxGain = maxGain
+        decay = powf(0.001, 1 / (2 * sampleRate))  // -60 dB over ~2 s
+    }
+
+    func gain(forBlock l: UnsafePointer<Float>, _ r: UnsafePointer<Float>, _ n: Int) -> Float {
+        var peak: Float = 0
+        for i in 0..<n { peak = max(peak, abs(l[i]), abs(r[i])) }
+        envelope = max(peak, envelope * powf(decay, Float(n)))
+        // Below about -75 dBFS there is nothing to follow: keep the gain.
+        if envelope > 0.0002 {
+            let desired = min(maxGain, max(1, target / envelope))
+            let step: Float = desired < current ? 0.5 : 0.02
+            current += (desired - current) * step
+        }
+        return current
     }
 }
 

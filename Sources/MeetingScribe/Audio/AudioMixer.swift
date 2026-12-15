@@ -16,9 +16,12 @@ enum AudioMixer {
 
     /// Speech level a normalized track is brought to (loud-speech RMS, dBFS).
     static let targetSpeechDB: Float = -20
-    /// Gain limits for normalization, in dB. +24 is the EQ unit's maximum.
-    static let maxBoostDB: Float = 24
+    /// Gain limits for normalization, in dB (two chained EQ units allow 48).
+    static let maxBoostDB: Float = 48
     static let maxCutDB: Float = -12
+    /// A track counts as holding speech only if its loud end rises this far
+    /// above its own noise floor.
+    static let minSpeechAboveFloorDB: Float = 15
     /// Signal this far below the target speech level counts as background and
     /// is expanded downwards.
     static let noiseGateBelowSpeechDB: Float = 15
@@ -73,18 +76,27 @@ enum AudioMixer {
         for (index, (file, _)) in inputs.enumerated() {
             let player = AVAudioPlayerNode()
             engine.attach(player)
+            // speechLevelDB returns nil for a track with no speech above its own
+            // noise floor (e.g. a headset mic lying on the desk); boosting that
+            // would only add noise.
             if normalizeFlags[index], let speech = speechLevelDB(of: file) {
                 let gainDB = max(maxCutDB, min(maxBoostDB, targetSpeechDB - speech))
+                // One EQ unit can boost at most 24 dB; the call track can need
+                // twice that (a call reaches BlackHole around -50 dBFS).
                 let eq = AVAudioUnitEQ(numberOfBands: 0)
-                eq.globalGain = gainDB
+                eq.globalGain = max(-96, min(24, gainDB))
                 engine.attach(eq)
+                let eq2 = AVAudioUnitEQ(numberOfBands: 0)
+                eq2.globalGain = max(0, min(24, gainDB - 24))
+                engine.attach(eq2)
                 // Boosting the far end also boosts the line hiss between its
                 // lines; a downward expander pulls everything well below the
                 // speech level back down.
                 let gate = makeNoiseExpander(thresholdDB: targetSpeechDB - noiseGateBelowSpeechDB)
                 engine.attach(gate)
                 engine.connect(player, to: eq, format: file.processingFormat)
-                engine.connect(eq, to: gate, format: file.processingFormat)
+                engine.connect(eq, to: eq2, format: file.processingFormat)
+                engine.connect(eq2, to: gate, format: file.processingFormat)
                 engine.connect(gate, to: engine.mainMixerNode, format: file.processingFormat)
                 anyGain = anyGain || gainDB > 0
                 lastGainsDB.append(gainDB)
@@ -171,8 +183,9 @@ enum AudioMixer {
         return totalSeconds
     }
 
-    /// Speech level of a file from 100 ms RMS windows above -65 dBFS: the
-    /// median of the windows within 15 dB of the loudest (99th percentile).
+    /// Speech level of a file from 100 ms RMS windows: the median of the
+    /// windows within 15 dB of the loudest (99th percentile). Nil when the
+    /// loud end is not clearly above the track's noise floor — no speech.
     /// Returns nil when the file is essentially silent.
     static func speechLevelDB(of file: AVAudioFile) -> Float? {
         let format = file.processingFormat
@@ -181,6 +194,7 @@ enum AudioMixer {
             return nil
         }
         var levels: [Float] = []
+        var all: [Float] = []
         file.framePosition = 0
         defer { file.framePosition = 0 }
         while file.framePosition < file.length {
@@ -195,18 +209,22 @@ enum AudioMixer {
                 }
                 let rms = (sum / Float(Int(window) * channels)).squareRoot()
                 let db = 20 * log10(max(rms, 1e-9))
-                if db > -65 { levels.append(db) }
+                all.append(db)
+                if db > -90 { levels.append(db) }
                 start += Int(window)
             }
         }
         guard levels.count >= 3 else { return nil }
         levels.sort()
+        all.sort()
+        let floor = all[all.count / 5]  // 20th percentile: the track's noise floor
         // A fixed percentile fails when someone speaks only briefly: in a 40 s
         // track with 2 s of speech the 90th percentile is background noise, and
         // the voice gets boosted into the limiter. Instead anchor on the loud
         // end (99th percentile, robust to a single click) and take the median
         // of the windows within 15 dB of it — that is the speech, however short.
         let top = levels[min(levels.count - 1, Int(Float(levels.count) * 0.99))]
+        guard top - floor >= minSpeechAboveFloorDB else { return nil }
         let speech = levels.filter { $0 > top - 15 }
         return speech[speech.count / 2]
     }

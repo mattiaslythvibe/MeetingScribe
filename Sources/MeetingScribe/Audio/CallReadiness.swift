@@ -51,14 +51,15 @@ final class CallReadiness: ObservableObject {
     }
 
     var callDeviceUID: String = "BlackHole2ch_UID"
-    /// Monitoring boost in dB (Settings).
-    var monitorGainDB: Float = 12
+    /// Maximum automatic monitoring boost in dB (Settings).
+    var monitorGainDB: Float = 36
     private var timer: Timer?
 
     /// In-app play-through of the loopback device to the headset.
     private let monitor = CallMonitor()
     private var lastMonitorAttempt = Date.distantPast
     private var monitorError: String?
+    private var monitorStarts = 0
     /// Latest automatic action, shown in the checklist ("Kopplade om …").
     @Published private(set) var lastAction: String?
 
@@ -146,6 +147,7 @@ final class CallReadiness: ObservableObject {
             && monitor.loopbackUID == callDeviceUID
         guard !current, Date().timeIntervalSince(lastMonitorAttempt) > 2 else { return }
         lastMonitorAttempt = Date()
+        monitorStarts += 1
         do {
             try monitor.start(loopbackUID: callDeviceUID, headsetUID: headsetUID, gainDB: monitorGainDB)
             monitorError = nil
@@ -169,6 +171,16 @@ final class CallReadiness: ObservableObject {
               let headsetUID, let headset = AudioDevices.device(forUID: headsetUID)
         else { return }
         AudioDevices.setDefault(headset, input: false)
+    }
+
+    /// One-line description of the current routing, for diagnostics files.
+    func routingSnapshot() -> String {
+        let out = AudioDevices.defaultDevice(input: false).map(AudioDevices.name) ?? "none"
+        let inp = AudioDevices.defaultDevice(input: true).map(AudioDevices.name) ?? "none"
+        let procs = AudioDevices.runningProcesses().map { p in
+            "\(p.label)[in:\(p.inputDevices.map(AudioDevices.name)) out:\(p.outputDevices.map(AudioDevices.name))]"
+        }.joined(separator: " ")
+        return "output=\(out) input=\(inp) monitor=\(monitor.isRunning) restarts=\(monitorStarts) procs: \(procs)"
     }
 
     /// Restart monitoring with a new gain (Settings).

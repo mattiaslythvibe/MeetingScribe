@@ -29,16 +29,16 @@ struct SettingsView: View {
             }
 
             Section("Samtalsläge") {
-                Stepper(value: $store.monitorGainDB, in: 0...24, step: 3) {
-                    Text("Förstärkning i hörlurarna: +\(store.monitorGainDB) dB")
+                Stepper(value: $store.monitorGainDB, in: 0...48, step: 6) {
+                    Text("Max förstärkning i hörlurarna: +\(store.monitorGainDB) dB")
                 }
                 .onChange(of: store.monitorGainDB) {
                     store.readiness.monitorGainDB = Float(store.monitorGainDB)
                     store.readiness.restartMonitor()
                 }
-                Text("Höj om du hör motparten svagt. macOS dämpar medhörningen när samtalet "
-                     + "använder hörlurarnas mikrofon, och volymknapparna styr BlackHole – "
-                     + "inte hörlurarna – medan samtalsläget är på.")
+                Text("Medhörningen höjer motparten automatiskt till normal nivå, högst så här mycket. "
+                     + "Samtal når BlackHole mycket svagt, macOS dämpar medhörningen när samtalet "
+                     + "använder hörlurarnas mikrofon, och volymknapparna styr BlackHole – inte hörlurarna.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }

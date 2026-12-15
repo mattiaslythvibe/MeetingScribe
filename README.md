@@ -121,8 +121,9 @@ Requirements — step-by-step setup, including installing BlackHole, is in
 (`CallReadiness` + `Audio/CallMonitor.swift`): the current output is remembered
 as the headset, the input is set to its microphone, mics below 50 % input
 volume are raised to 80 %, the output is set to BlackHole, and an in-app
-monitor plays BlackHole on the headset (gain in Settings, default +12 dB,
-soft-limited). A watchdog runs every second while call mode is on: if the
+monitor plays BlackHole on the headset with automatic gain (the call arrives
+very quietly; the maximum boost is in Settings, default +36 dB) and a soft
+limiter. A watchdog runs every second while call mode is on: if the
 output flips back to the headset (AirPods reconnecting) it is routed again —
 except during a call, where macOS keeps the call on its device and the
 checklist shows it red — and a monitor stopped by a device change is
@@ -135,11 +136,18 @@ loudness before mixing (`AudioMixer`): each track's loud-speech level — the
 median of the 100 ms RMS windows within 15 dB of the loudest (99th
 percentile), so a voice that speaks for only a few seconds is still measured
 on its speech and not on the noise around it — is moved to −20 dBFS, within
-+24/−12 dB. A downward expander per track (threshold 15 dB below the target
++48/−12 dB (a call reaches BlackHole around −50 dBFS, so the far end often
+needs +40 dB). A track whose loud end is not 15 dB above its own noise floor
+holds no speech (an idle headset mic) and is not boosted. A downward expander per track (threshold 15 dB below the target
 speech level, ratio 4:1) keeps the boosted line hiss out of the pauses, and a
 peak limiter on the mix prevents clipping. Without it
 the far end sat 30–45 dB below the headset mic. Ordinary meetings are mixed as
 before.
+
+**Diagnostics.** Each call-mode recording writes `diagnostics-start.txt` and
+`diagnostics.txt` (routing, device-capture and mic counters, speech levels,
+gains) to its meeting folder, and the raw `system.caf`/`mic.caf` tracks of the
+latest call are kept (older calls' raw tracks are deleted, ~25 MB a minute).
 
 **Readiness checklist.** With call mode ticked, a checklist under the record
 button shows, live, whether the Mac is routed for a call (`Audio/CallReadiness.swift`):

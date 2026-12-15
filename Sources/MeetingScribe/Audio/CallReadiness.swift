@@ -20,7 +20,13 @@ final class CallReadiness: ObservableObject {
     enum Fix: Equatable {
         case setOutputToCallDevice
         case setInput(AudioDeviceID, name: String)
+        case raiseInputVolume(AudioDeviceID)
     }
+
+    /// Below this the other side of the call hears you faintly. Apps that
+    /// auto-adjust the mic (Zoom, Teams) can leave it around 0.25.
+    static let minInputVolume: Float = 0.5
+    static let fixedInputVolume: Float = 0.8
 
     struct Check: Identifiable, Equatable {
         let id: String
@@ -64,6 +70,8 @@ final class CallReadiness: ObservableObject {
             }
         case .setInput(let id, _):
             AudioDevices.setDefault(id, input: true)
+        case .raiseInputVolume(let id):
+            AudioDevices.setInputVolume(id, Self.fixedInputVolume)
         }
         refresh()
     }
@@ -99,8 +107,16 @@ final class CallReadiness: ObservableObject {
         let input = AudioDevices.defaultDevice(input: true)
         let inputName = input.map(AudioDevices.name) ?? "ingen"
         if let input, input != callDevice, !AudioDevices.isAggregate(input) {
-            result.append(Check(id: "input", status: .ok, title: "Mikrofon: \(inputName)",
-                                detail: "Din röst spelas in härifrån.", fix: nil))
+            if let volume = AudioDevices.inputVolume(input), volume < Self.minInputVolume {
+                result.append(Check(
+                    id: "input", status: .warning,
+                    title: "Mikrofon: \(inputName), volym \(Int((volume * 100).rounded())) %",
+                    detail: "Låg ingångsvolym – motparten hör dig svagt.",
+                    fix: .raiseInputVolume(input)))
+            } else {
+                result.append(Check(id: "input", status: .ok, title: "Mikrofon: \(inputName)",
+                                    detail: "Din röst spelas in härifrån.", fix: nil))
+            }
         } else {
             let suggestion = AudioDevices.preferredMicrophone(excluding: callDevice)
             result.append(Check(
@@ -218,6 +234,33 @@ enum AudioDevices {
         var value = device
         AudioObjectSetPropertyData(system, &a, 0, nil,
                                    UInt32(MemoryLayout<AudioDeviceID>.size), &value)
+    }
+
+    private static func inputVolumeAddress(_ device: AudioDeviceID) -> [AudioObjectPropertyAddress] {
+        var main = AudioObjectPropertyAddress(mSelector: kAudioDevicePropertyVolumeScalar,
+                                              mScope: kAudioObjectPropertyScopeInput,
+                                              mElement: kAudioObjectPropertyElementMain)
+        if AudioObjectHasProperty(device, &main) { return [main] }
+        // Some devices only expose per-channel volume.
+        return [1, 2].map {
+            AudioObjectPropertyAddress(mSelector: kAudioDevicePropertyVolumeScalar,
+                                       mScope: kAudioObjectPropertyScopeInput, mElement: $0)
+        }.filter { var a = $0; return AudioObjectHasProperty(device, &a) }
+    }
+
+    static func inputVolume(_ device: AudioDeviceID) -> Float? {
+        guard var a = inputVolumeAddress(device).first else { return nil }
+        var value: Float32 = 0
+        var size = UInt32(MemoryLayout<Float32>.size)
+        guard AudioObjectGetPropertyData(device, &a, 0, nil, &size, &value) == noErr else { return nil }
+        return value
+    }
+
+    static func setInputVolume(_ device: AudioDeviceID, _ volume: Float) {
+        for var a in inputVolumeAddress(device) {
+            var value = Float32(volume)
+            AudioObjectSetPropertyData(device, &a, 0, nil, UInt32(MemoryLayout<Float32>.size), &value)
+        }
     }
 
     static func isAggregate(_ device: AudioDeviceID) -> Bool {

@@ -6,6 +6,7 @@
 //   audiodev input-for <output UID>        UID of the input device with the same
 //                                          name (a headset's microphone), if any
 //   audiodev name <UID>                    device name
+//   audiodev input-volume <UID> [0...1]    read, or set, a device's input volume
 //   audiodev list                          all devices: UID, in/out, name
 //   audiodev procs                         processes doing audio I/O and their devices
 import CoreAudio
@@ -69,6 +70,25 @@ case "get-input": if let d = defaultDevice(input: true) { print(uid(d)) } else {
 case "set-output": exit(setDefault(arg, input: false))
 case "set-input": exit(setDefault(arg, input: true))
 case "name": if let d = device(arg) { print(name(d)) } else { exit(1) }
+case "input-volume":
+  guard let d = device(arg) else { fputs("device not found: \(arg)\n", stderr); exit(1) }
+  var a = AudioObjectPropertyAddress(mSelector: kAudioDevicePropertyVolumeScalar,
+                                     mScope: kAudioObjectPropertyScopeInput, mElement: kAudioObjectPropertyElementMain)
+  // Some devices only expose per-channel volume (elements 1, 2).
+  var elements: [UInt32] = [kAudioObjectPropertyElementMain]
+  if !AudioObjectHasProperty(d, &a) { elements = [1, 2] }
+  if args.count > 2, var value = Float32(args[2]) {
+    for e in elements {
+      a.mElement = e
+      AudioObjectSetPropertyData(d, &a, 0, nil, 4, &value)
+    }
+  }
+  a.mElement = elements[0]
+  var v: Float32 = -1; var size: UInt32 = 4
+  guard AudioObjectGetPropertyData(d, &a, 0, nil, &size, &v) == noErr else {
+    print("n/a"); exit(0)
+  }
+  print(String(format: "%.2f", v))
 case "input-for":
   guard let out = device(arg) else { exit(1) }
   if hasStreams(out, input: true) { print(arg); exit(0) }
@@ -91,6 +111,6 @@ case "procs":
     print("\(bundle.isEmpty ? "-" : bundle) pid \(pid)  out: \(ro) \(outs)  in: \(ri) \(ins)")
   }
 default:
-  print("usage: audiodev get-output|get-input|set-output UID|set-input UID|input-for UID|name UID|list|procs")
+  print("usage: audiodev get-output|get-input|set-output UID|set-input UID|input-for UID|name UID|input-volume UID [v]|list|procs")
   exit(1)
 }

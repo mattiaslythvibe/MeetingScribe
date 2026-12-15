@@ -21,6 +21,12 @@ echo "$headset" > "$STATE_DIR/headset"
 pkill -x call-monitor 2>/dev/null
 if mic=$("$AD" input-for "$headset"); then
   "$AD" set-input "$mic"
+  # Apps that auto-adjust the mic (Zoom, Teams) can leave it very low, and then
+  # the other side of the call hears you faintly.
+  vol=$("$AD" input-volume "$mic")
+  if [ "$vol" != "n/a" ] && (( vol < INPUT_VOLUME - 0.05 )); then
+    echo "Mic volume: $vol → $("$AD" input-volume "$mic" "$INPUT_VOLUME")"
+  fi
 else
   echo "⚠️ $("$AD" name "$headset") has no microphone – input left as it is."
 fi

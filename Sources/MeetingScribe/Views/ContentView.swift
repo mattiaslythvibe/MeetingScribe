@@ -221,6 +221,7 @@ private struct CallChecklist: View {
         switch fix {
         case .setOutputToCallDevice: return "Sätt utgång till BlackHole"
         case .setInput(_, let name): return "Använd \(name)"
+        case .raiseInputVolume: return "Höj till \(Int(CallReadiness.fixedInputVolume * 100)) %"
         }
     }
 }

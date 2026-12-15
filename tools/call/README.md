@@ -41,7 +41,8 @@ the call as your voice (the checklist warns about that).
 1. Connect your headset (e.g. AirPods) and make it the Mac's sound output.
 2. Double-click **`start.command`**. It
    - remembers that headset,
-   - sets the Mac's **input** to the headset's microphone,
+   - sets the Mac's **input** to the headset's microphone and raises its input
+     volume to 80 % if it is lower (the other side of the call hears this level),
    - sets the Mac's **output** to BlackHole 2ch,
    - starts `call-monitor`, which plays BlackHole on the headset (+12 dB).
 3. In MeetingScribe tick **Samtalsläge** and wait until the checklist is green.
@@ -61,6 +62,7 @@ Put overrides in `tools/call/config.local.sh` (git-ignored):
 ```bash
 GAIN=18                          # monitoring boost in dB, default 12
 HEADSET_UID="…:output"           # fixed headset instead of "the output at start"
+INPUT_VOLUME=0.8                 # mic input volume start.command raises a lower one to
 CALL_DEVICE_UID="BlackHole2ch_UID"
 ```
 
@@ -70,6 +72,9 @@ Device UIDs come from `bin/audiodev list`.
 
 - **Volume keys** control BlackHole while it is the output, not the headset —
   hence the monitoring gain. Adjust `GAIN` instead.
+- **The other side hears you faintly**: check the mic's input volume
+  (`bin/audiodev input-volume <UID>`, or *System Settings › Sound › Input*).
+  Zoom and Teams auto-adjust it and can leave it near 25 %.
 - **Monitoring sounds quiet** when the call uses the headset's own microphone:
   macOS ducks other audio on that headset during the call. Using another
   microphone for the call (e.g. the iPhone's, in the Phone app's

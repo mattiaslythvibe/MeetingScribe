@@ -136,6 +136,7 @@ button shows, live, whether the Mac is routed for a call (`Audio/CallReadiness.s
 | BlackHole installed | nothing to record from |
 | Output = BlackHole | the call would bypass the recording — macOS switches output back to AirPods when they reconnect |
 | Input = a real microphone | input is BlackHole or an aggregate containing it, so the call is recorded as *your* voice |
+| Mic input volume ≥ 50 % | apps that auto-adjust the mic (Zoom, Teams) can leave it near 25 %, and the other side of the call then hears you faintly — fix button raises it to 80 % |
 | Play-through running | some process reads BlackHole and plays it elsewhere — otherwise you will not hear the far end |
 | Call in progress via BlackHole | the call daemon (`avconferenced`) is actually sending to BlackHole; a call locks to the output that was current when it started |
 

@@ -95,7 +95,12 @@ private struct RecordControls: View {
                     Text(timecode(store.elapsed))
                         .font(.system(size: 30, weight: .semibold, design: .rounded))
                         .monospacedDigit()
-                    LevelMeter(level: store.level)
+                    if store.callMode {
+                        LabeledMeter(label: "Du", level: store.level)
+                        LabeledMeter(label: "Motpart", level: store.callLevel)
+                    } else {
+                        LevelMeter(level: store.level)
+                    }
                     Button {
                         Task { await store.stopRecording() }
                     } label: {
@@ -110,7 +115,7 @@ private struct RecordControls: View {
                 Button {
                     Task { await store.startRecording() }
                 } label: {
-                    Label("Spela in möte", systemImage: "record.circle")
+                    Label(store.callMode ? "Spela in samtal" : "Spela in möte", systemImage: "record.circle")
                         .frame(maxWidth: .infinity)
                 }
                 .controlSize(.large)
@@ -119,10 +124,118 @@ private struct RecordControls: View {
                 HStack(spacing: 12) {
                     Toggle("Mikrofon", isOn: $store.captureMicrophone)
                     Toggle("Systemljud", isOn: $store.captureSystemAudio)
+                        .disabled(store.callMode)
+                    Toggle("Samtalsläge", isOn: $store.callMode)
+                        .help("Spelar in motparten i ett telefon-/FaceTime-samtal från BlackHole 2ch i stället för systemljud.")
                 }
                 .toggleStyle(.checkbox)
                 .font(.caption)
+                .disabled(store.isRecording)
             }
+
+            if store.callMode {
+                CallChecklist(readiness: store.readiness, compact: store.isRecording)
+            }
+        }
+        .onAppear { updateReadiness() }
+        .onChange(of: store.callMode) { updateReadiness() }
+    }
+
+    private func updateReadiness() {
+        store.readiness.callDeviceUID = store.callDeviceUID
+        if store.callMode { store.readiness.start() } else { store.readiness.stop() }
+    }
+}
+
+// MARK: - Call checklist
+
+/// Shows whether the Mac is routed for recording a call. While recording,
+/// only the rows that need attention are shown.
+private struct CallChecklist: View {
+    @ObservedObject var readiness: CallReadiness
+    let compact: Bool
+
+    var body: some View {
+        let rows = compact ? readiness.checks.filter { $0.status != .ok } : readiness.checks
+        if !rows.isEmpty || !compact {
+            VStack(alignment: .leading, spacing: 6) {
+                if !compact {
+                    HStack(spacing: 6) {
+                        icon(readiness.overall)
+                        Text(summary).font(.caption.weight(.semibold))
+                    }
+                }
+                ForEach(rows) { check in
+                    HStack(alignment: .top, spacing: 6) {
+                        icon(check.status).font(.caption)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(check.title).font(.caption)
+                            if check.status != .ok {
+                                Text(check.detail)
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(3)
+                                    .multilineTextAlignment(.leading)
+                            }
+                            if let fix = check.fix {
+                                Button(fixLabel(fix)) { readiness.apply(fix) }
+                                    .controlSize(.small)
+                            }
+                        }
+                        Spacer(minLength: 0)
+                    }
+                    .help(check.detail)
+                }
+            }
+            .padding(8)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(background, in: RoundedRectangle(cornerRadius: 8))
+        }
+    }
+
+    private var summary: String {
+        switch readiness.overall {
+        case .ok: return "Redo för samtal"
+        case .warning: return "Kan spela in – se varning"
+        case .problem: return "Inte redo – rätta först"
+        }
+    }
+
+    private var background: Color {
+        switch readiness.overall {
+        case .ok: return Color.green.opacity(0.10)
+        case .warning: return Color.orange.opacity(0.12)
+        case .problem: return Color.red.opacity(0.12)
+        }
+    }
+
+    @ViewBuilder private func icon(_ status: CallReadiness.Status) -> some View {
+        switch status {
+        case .ok: Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
+        case .warning: Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+        case .problem: Image(systemName: "xmark.octagon.fill").foregroundStyle(.red)
+        }
+    }
+
+    private func fixLabel(_ fix: CallReadiness.Fix) -> String {
+        switch fix {
+        case .setOutputToCallDevice: return "Sätt utgång till BlackHole"
+        case .setInput(_, let name): return "Använd \(name)"
+        }
+    }
+}
+
+private struct LabeledMeter: View {
+    let label: String
+    let level: Float
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Text(label)
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+                .frame(width: 44, alignment: .leading)
+            LevelMeter(level: level)
         }
     }
 }

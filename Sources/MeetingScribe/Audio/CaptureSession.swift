@@ -19,6 +19,11 @@ final class CaptureSession: NSObject, SCStreamDelegate, SCStreamOutput, @uncheck
     }
 
     private var stream: SCStream?
+    /// Call mode: the far end comes from a loopback input device instead of
+    /// ScreenCaptureKit's system audio.
+    private var deviceCapture: DeviceCapture?
+    /// Device-capture counters from the last stop(), for the capture test.
+    private(set) var lastDeviceDiagnostics: String?
     private var systemFile: AVAudioFile?
     private var micFile: AVAudioFile?
     private var systemFirstPTS: CMTime?
@@ -31,6 +36,8 @@ final class CaptureSession: NSObject, SCStreamDelegate, SCStreamOutput, @uncheck
     /// Latest microphone RMS, 0...1, for the level meter.
     private(set) var level: Float = 0
     var onLevel: ((Float) -> Void)?
+    /// Call mode: level of the far end.
+    var onCallLevel: ((Float) -> Void)?
     var onStreamError: ((Error) -> Void)?
 
     init(directory: URL) {
@@ -40,10 +47,26 @@ final class CaptureSession: NSObject, SCStreamDelegate, SCStreamOutput, @uncheck
 
     // MARK: - Lifecycle
 
-    func start(captureSystemAudio: Bool, captureMicrophone: Bool) async throws {
-        guard captureSystemAudio || captureMicrophone else {
+    /// - Parameter callDeviceUID: when set (call mode), the "system" track is
+    ///   recorded from this input device — e.g. BlackHole 2ch carrying a phone
+    ///   call — and ScreenCaptureKit's system audio is not used.
+    func start(captureSystemAudio: Bool, captureMicrophone: Bool,
+               callDeviceUID: String? = nil) async throws {
+        guard captureSystemAudio || captureMicrophone || callDeviceUID != nil else {
             throw RecordingError.noSourceSelected
         }
+
+        if let callDeviceUID {
+            let capture = DeviceCapture(deviceUID: callDeviceUID, url: systemURL)
+            capture.onError = { [weak self] in self?.onStreamError?($0) }
+            capture.onLevel = { [weak self] in self?.onCallLevel?($0) }
+            try capture.start()
+            deviceCapture = capture
+        }
+        // The call already provides the far end; capturing system audio too
+        // would add the (ducked) headset playback on top of it.
+        let captureSystemAudio = captureSystemAudio && callDeviceUID == nil
+        guard captureSystemAudio || captureMicrophone else { return }
 
         // currentProcess (macOS 14.4+) hands back the displays without a
         // Screen Recording grant — audio-only capture is instead gated on the
@@ -80,7 +103,13 @@ final class CaptureSession: NSObject, SCStreamDelegate, SCStreamOutput, @uncheck
         if captureMicrophone {
             try stream.addStreamOutput(self, type: .microphone, sampleHandlerQueue: queue)
         }
-        try await stream.startCapture()
+        do {
+            try await stream.startCapture()
+        } catch {
+            _ = deviceCapture?.stop()
+            deviceCapture = nil
+            throw error
+        }
         self.stream = stream
     }
 
@@ -89,16 +118,23 @@ final class CaptureSession: NSObject, SCStreamDelegate, SCStreamOutput, @uncheck
             try? await stream.stopCapture()
         }
         stream = nil
+        let deviceFirstSeconds = deviceCapture?.stop()
+        lastDeviceDiagnostics = deviceCapture?.diagnostics
+        let usedDevice = deviceCapture != nil
+        deviceCapture = nil
 
         return await withCheckedContinuation { continuation in
             // Drain the handler queue so no buffer is written after we close.
             queue.async {
-                let sysPTS = self.systemFirstPTS.map(CMTimeGetSeconds)
+                // Both clocks are host time, so the offsets compare directly.
+                let sysPTS = usedDevice ? deviceFirstSeconds
+                                        : self.systemFirstPTS.map(CMTimeGetSeconds)
                 let micPTS = self.micFirstPTS.map(CMTimeGetSeconds)
                 let base = [sysPTS, micPTS].compactMap { $0 }.min() ?? 0
 
                 let result = Result(
-                    systemURL: self.systemFile != nil ? self.systemURL : nil,
+                    systemURL: (usedDevice ? deviceFirstSeconds != nil : self.systemFile != nil)
+                        ? self.systemURL : nil,
                     micURL: self.micFile != nil ? self.micURL : nil,
                     systemOffset: (sysPTS ?? base) - base,
                     micOffset: (micPTS ?? base) - base

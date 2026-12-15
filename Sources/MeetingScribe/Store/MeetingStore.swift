@@ -13,6 +13,10 @@ final class MeetingStore: ObservableObject {
     @Published private(set) var isRecording = false
     @Published private(set) var elapsed: TimeInterval = 0
     @Published private(set) var level: Float = 0
+    /// Call mode: level of the far end while recording.
+    @Published private(set) var callLevel: Float = 0
+    /// Call mode: live routing checklist, shown before and during a call.
+    let readiness = CallReadiness()
     @Published var captureMicrophone = true
     @Published var captureSystemAudio = true
 
@@ -22,6 +26,10 @@ final class MeetingStore: ObservableObject {
 
     @AppStorage("language") var language: String = "swe"
     @AppStorage("numSpeakers") var numSpeakers: Int = 0  // 0 = auto
+    /// Call mode: record the far end of a phone/FaceTime call from a loopback
+    /// device (BlackHole) instead of system audio. See README, "Call mode".
+    @AppStorage("callMode") var callMode: Bool = false
+    @AppStorage("callDeviceUID") var callDeviceUID: String = "BlackHole2ch_UID"
 
     private var session: CaptureSession?
     private var recordingMeetingID: Meeting.ID?
@@ -101,11 +109,13 @@ final class MeetingStore: ObservableObject {
 
         // Ask for consent before touching the capture APIs — they will not
         // prompt on our behalf, they just fail.
-        if captureMicrophone, await !Permissions.requestMicrophone() {
+        // Reading the call device's input side is gated on the microphone
+        // grant too.
+        if captureMicrophone || callMode, await !Permissions.requestMicrophone() {
             errorMessage = PermissionError.microphoneDenied.localizedDescription
             return
         }
-        if captureSystemAudio {
+        if captureSystemAudio && !callMode {
             switch Permissions.requestScreenRecording() {
             case .granted:
                 break
@@ -120,7 +130,8 @@ final class MeetingStore: ObservableObject {
 
         let formatter = DateFormatter()
         formatter.dateFormat = "yyyy-MM-dd HH:mm"
-        var meeting = Meeting(title: "Möte \(formatter.string(from: Date()))",
+        let titlePrefix = callMode ? "Samtal" : "Möte"
+        var meeting = Meeting(title: "\(titlePrefix) \(formatter.string(from: Date()))",
                               createdAt: Date(), duration: 0, audioFileName: "audio.m4a")
         meeting.language = language
         save(meeting)
@@ -131,13 +142,17 @@ final class MeetingStore: ObservableObject {
         session.onLevel = { [weak self] value in
             Task { @MainActor in self?.level = value }
         }
+        session.onCallLevel = { [weak self] value in
+            Task { @MainActor in self?.callLevel = value }
+        }
         session.onStreamError = { [weak self] error in
             Task { @MainActor in self?.errorMessage = error.localizedDescription }
         }
 
         do {
             try await session.start(captureSystemAudio: captureSystemAudio,
-                                    captureMicrophone: captureMicrophone)
+                                    captureMicrophone: captureMicrophone,
+                                    callDeviceUID: callMode ? callDeviceUID : nil)
         } catch {
             errorMessage = Self.explain(error)
             delete(meeting)
@@ -168,6 +183,7 @@ final class MeetingStore: ObservableObject {
         timer = nil
         isRecording = false
         level = 0
+        callLevel = 0
 
         let result = await session.stop()
         self.session = nil

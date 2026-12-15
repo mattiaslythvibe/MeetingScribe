@@ -88,6 +88,70 @@ diarization regularly gets short interjections wrong ("Okay.", "Right"),
 assigning them to whoever is speaking around them. The plus button creates an
 extra speaker to move lines to, for someone the model did not find.
 
+## Call mode (Samtalsläge)
+
+For phone and FaceTime calls placed from the Mac. Tick **Samtalsläge** under the
+record button; the button then reads *Spela in samtal*.
+
+Why it exists: call audio is played by the system daemon `avconferenced`, which
+ScreenCaptureKit does not capture. The usual workaround — route the call into a
+loopback device and re-play it on the headset — does get captured, but macOS
+ducks that re-played audio by roughly 35 dB whenever the call itself uses the
+same headset (e.g. AirPods as call microphone). The far end then ends up barely
+audible in the recording.
+
+In call mode the far end is instead recorded straight from the **input side of
+BlackHole 2ch** (`Audio/DeviceCapture.swift`), where the call arrives undamped.
+System audio via ScreenCaptureKit is switched off for that recording; the
+microphone is still captured through the `SCStream` as usual.
+
+Requirements:
+
+- [BlackHole 2ch](https://existential.audio/blackhole/) installed, and the Mac's
+  sound output set to BlackHole during the call — so the call goes there.
+- Something that plays BlackHole on your headset so you can hear the call (a
+  play-through tool, or a multi-output device for apps that accept one).
+- The **system input** set to the microphone you want recorded (e.g. AirPods).
+- The microphone permission covers reading BlackHole; no new grant is needed.
+
+**Readiness checklist.** With call mode ticked, a checklist under the record
+button shows, live, whether the Mac is routed for a call (`Audio/CallReadiness.swift`):
+
+| Check | Problem it catches |
+|---|---|
+| BlackHole installed | nothing to record from |
+| Output = BlackHole | the call would bypass the recording — macOS switches output back to AirPods when they reconnect |
+| Input = a real microphone | input is BlackHole or an aggregate containing it, so the call is recorded as *your* voice |
+| Play-through running | some process reads BlackHole and plays it elsewhere — otherwise you will not hear the far end |
+| Call in progress via BlackHole | the call daemon (`avconferenced`) is actually sending to BlackHole; a call locks to the output that was current when it started |
+
+Output and input problems have a fix button. While recording, only rows that
+need attention are shown, together with separate level meters for *Du* (you)
+and *Motpart* (far end). The same checklist from the command line:
+
+```bash
+build/MeetingScribe.app/Contents/MacOS/MeetingScribe --callcheck   # exit 1 if not ready
+```
+
+The device UID is stored in user defaults as `callDeviceUID`
+(default `BlackHole2ch_UID`):
+
+```bash
+defaults write se.gradientvibe.meetingscribe callDeviceUID "<other device UID>"
+```
+
+Alignment: the call track is kept on the host clock — the same clock as the
+`SCStream` timestamps — by padding silence whenever the device delivers less
+audio than the time that has passed, e.g. after the engine restarts on a device
+change. The two tracks therefore stay aligned even across such restarts.
+
+Test without a call (plays a tone through the default output, so set that to
+BlackHole first):
+
+```bash
+open -n build/MeetingScribe.app --args --capturetest /tmp/report.txt --call
+```
+
 ## Files
 
 Meetings are stored in `~/Library/Application Support/MeetingScribe/Meetings/<uuid>/`
@@ -117,6 +181,9 @@ Without an audio file the API step is skipped and the rest still runs.
   takes a bit over two minutes.
 - **The audio leaves your machine.** Everything is sent to ElevenLabs. For
   sensitive material, use a local pipeline (e.g. KB-Whisper) instead.
+- **Call mode needs BlackHole and the routing around it** set up outside the app
+  (see *Call mode*). If the device engine restarts in the first second or two,
+  the first moments of the far end can be lost; later restarts are padded.
 - **Ad-hoc signed**, so not notarized and not distributable to others without
   re-signing.
 
@@ -128,6 +195,8 @@ Sources/MeetingScribe/
   SelfTest.swift                  headless checks
   Models/Meeting.swift            meeting, segments, speaker names
   Audio/CaptureSession.swift      ScreenCaptureKit, mic + system audio
+  Audio/DeviceCapture.swift       call mode: record a loopback input device
+  Audio/CallReadiness.swift       call mode: routing checklist, Core Audio helpers
   Audio/AudioMixer.swift          offline mixdown to mono AAC
   Network/ElevenLabsClient.swift  upload and segment grouping
   Network/KeychainStore.swift     API key in the keychain

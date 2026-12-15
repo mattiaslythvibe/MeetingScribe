@@ -14,7 +14,7 @@ import ScreenCaptureKit
 /// since a LaunchServices launch has no useful stdout.
 enum CaptureTest {
 
-    static func run(reportPath: String?) async -> Int32 {
+    static func run(reportPath: String?, callDeviceUID: String? = nil) async -> Int32 {
         let report = reportPath.map { URL(fileURLWithPath: $0) }
         var lines: [String] = []
 
@@ -70,8 +70,9 @@ enum CaptureTest {
         session.onStreamError = { note("streamError: \($0)") }
 
         do {
-            try await session.start(captureSystemAudio: true, captureMicrophone: true)
-            note("startCapture OK")
+            try await session.start(captureSystemAudio: true, captureMicrophone: true,
+                                    callDeviceUID: callDeviceUID)
+            note("startCapture OK" + (callDeviceUID.map { " (call mode: \($0))" } ?? ""))
         } catch {
             note("startCapture FAILED: \(error)")
             return 1
@@ -129,6 +130,7 @@ enum CaptureTest {
             }
         }
 
+        if let diag = session.lastDeviceDiagnostics { note("callDevice: \(diag)") }
         analyze("systemAudio", result.systemURL)
         analyze("microphone", result.micURL)
         note("systemOffset=\(result.systemOffset) micOffset=\(result.micOffset)")

@@ -105,12 +105,15 @@ BlackHole 2ch** (`Audio/DeviceCapture.swift`), where the call arrives undamped.
 System audio via ScreenCaptureKit is switched off for that recording; the
 microphone is still captured through the `SCStream` as usual.
 
-Requirements:
+Requirements — step-by-step setup, including installing BlackHole, is in
+[`tools/call/README.md`](tools/call/README.md):
 
-- [BlackHole 2ch](https://existential.audio/blackhole/) installed, and the Mac's
-  sound output set to BlackHole during the call — so the call goes there.
-- Something that plays BlackHole on your headset so you can hear the call (a
-  play-through tool, or a multi-output device for apps that accept one).
+- [BlackHole 2ch](https://existential.audio/blackhole/) installed
+  (`brew install blackhole-2ch`), and the Mac's sound output set to BlackHole
+  **before** the call starts — so the call goes there.
+- Something that plays BlackHole on your headset so you can hear the call:
+  `tools/call/start.command` sets up the routing and starts `call-monitor` for
+  that (a multi-output device does not work — the call daemon refuses it).
 - The **system input** set to the microphone you want recorded (e.g. AirPods).
 - The microphone permission covers reading BlackHole; no new grant is needed.
 
@@ -213,6 +216,7 @@ Sources/MeetingScribe/
   Network/KeychainStore.swift     API key in the keychain
   Store/MeetingStore.swift        library, recording, transcription, export
   Views/                          the interface
+tools/call/                       BlackHole routing + headset monitoring for call mode
 ```
 
 ## License

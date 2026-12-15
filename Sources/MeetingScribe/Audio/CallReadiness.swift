@@ -124,7 +124,7 @@ final class CallReadiness: ObservableObject {
                                 detail: "Du hör motparten via \(monitor.label).", fix: nil))
         } else {
             result.append(Check(id: "monitor", status: .warning, title: "Ingen medhörning",
-                                detail: "Du kommer inte att höra motparten. Kör Starta samtalsinspelning.",
+                                detail: "Du kommer inte att höra motparten. Kör tools/call/start.command.",
                                 fix: nil))
         }
 

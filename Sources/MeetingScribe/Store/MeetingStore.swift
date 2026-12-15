@@ -191,11 +191,14 @@ final class MeetingStore: ObservableObject {
 
         let output = audioURL(for: meeting)
         var tracks: [AudioMixer.Track] = []
+        // In call mode the far end arrives far quieter than the headset mic;
+        // level both to the same speech loudness so neither side is lost.
+        let level = callMode
         if let url = result.systemURL {
-            tracks.append(.init(url: url, offset: result.systemOffset))
+            tracks.append(.init(url: url, offset: result.systemOffset, normalize: level))
         }
         if let url = result.micURL {
-            tracks.append(.init(url: url, offset: result.micOffset))
+            tracks.append(.init(url: url, offset: result.micOffset, normalize: level))
         }
 
         do {

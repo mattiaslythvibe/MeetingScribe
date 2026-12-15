@@ -114,6 +114,13 @@ Requirements:
 - The **system input** set to the microphone you want recorded (e.g. AirPods).
 - The microphone permission covers reading BlackHole; no new grant is needed.
 
+**Level matching.** In call mode both tracks are brought to the same speech
+loudness before mixing (`AudioMixer`): each track's loud-speech level — the
+90th percentile of 100 ms RMS windows above −65 dBFS — is moved to −20 dBFS,
+within +24/−12 dB, and a peak limiter on the mix prevents clipping. Without it
+the far end sat 30–45 dB below the headset mic. Ordinary meetings are mixed as
+before.
+
 **Readiness checklist.** With call mode ticked, a checklist under the record
 button shows, live, whether the Mac is routed for a call (`Audio/CallReadiness.swift`):
 

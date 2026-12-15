@@ -34,6 +34,10 @@ final class CallReadiness: ObservableObject {
         var title: String
         var detail: String
         var fix: Fix?
+        /// Shown even in the compact (recording) view when it is OK.
+        var alwaysShow = false
+        /// Neutral information rather than a pass/fail check.
+        var isInfo = false
     }
 
     @Published private(set) var checks: [Check] = []
@@ -145,7 +149,36 @@ final class CallReadiness: ObservableObject {
         }
 
         // 5. A call in progress: is it really going to the loopback device?
-        if let call = processes.first(where: { $0.bundleID == "com.apple.avconferenced" && $0.isRunningOutput }) {
+        let call = processes.first { $0.bundleID == "com.apple.avconferenced" && $0.isRunningOutput }
+        if call == nil {
+            // The Phone app keeps its mic choice private; it only shows once the
+            // call is using it.
+            result.append(Check(id: "callmic", status: .ok, title: "Samtalets mikrofon visas när samtalet pågår",
+                                detail: "Väljs i Telefon-appen › Video › Mikrofon.", fix: nil, isInfo: true))
+        }
+        if let call {
+            // The mic the call itself uses (the Phone app picks its own, under
+            // Video › Mikrofon) decides how loud the other side hears you.
+            let callMics = call.inputDevices.filter {
+                $0 != callDevice && !call.outputDevices.contains($0) && !AudioDevices.isAggregate($0)
+            }
+            let micNames = callMics.map(AudioDevices.name).joined(separator: ", ")
+            let lowMic = callMics.first {
+                (AudioDevices.inputVolume($0) ?? 1) < Self.minInputVolume
+            }
+            if let lowMic {
+                let volume = Int(((AudioDevices.inputVolume(lowMic) ?? 0) * 100).rounded())
+                result.append(Check(
+                    id: "callmic", status: .warning,
+                    title: "Samtalets mikrofon: \(AudioDevices.name(lowMic)), volym \(volume) %",
+                    detail: "Motparten hör dig svagt.", fix: .raiseInputVolume(lowMic), alwaysShow: true))
+            } else {
+                result.append(Check(
+                    id: "callmic", status: .ok,
+                    title: "Samtalets mikrofon: \(micNames.isEmpty ? "okänd" : micNames)",
+                    detail: "Den mikrofon motparten hör. Ändras i Telefon-appen › Video › Mikrofon.",
+                    fix: nil, alwaysShow: true))
+            }
             if call.outputDevices.contains(callDevice) {
                 result.append(Check(id: "call", status: .ok, title: "Samtal pågår via \(callName)",
                                     detail: "Motparten spelas in.", fix: nil))

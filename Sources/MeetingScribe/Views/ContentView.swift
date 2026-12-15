@@ -156,7 +156,9 @@ private struct CallChecklist: View {
     let compact: Bool
 
     var body: some View {
-        let rows = compact ? readiness.checks.filter { $0.status != .ok } : readiness.checks
+        let rows = compact
+            ? readiness.checks.filter { ($0.status != .ok || $0.alwaysShow) && !$0.isInfo }
+            : readiness.checks
         if !rows.isEmpty || !compact {
             VStack(alignment: .leading, spacing: 6) {
                 if !compact {
@@ -167,10 +169,17 @@ private struct CallChecklist: View {
                 }
                 ForEach(rows) { check in
                     HStack(alignment: .top, spacing: 6) {
-                        icon(check.status).font(.caption)
+                        Group {
+                            if check.isInfo {
+                                Image(systemName: "info.circle").foregroundStyle(.secondary)
+                            } else {
+                                icon(check.status)
+                            }
+                        }
+                        .font(.caption)
                         VStack(alignment: .leading, spacing: 2) {
                             Text(check.title).font(.caption)
-                            if check.status != .ok {
+                            if check.status != .ok || check.isInfo || check.alwaysShow {
                                 Text(check.detail)
                                     .font(.caption2)
                                     .foregroundStyle(.secondary)

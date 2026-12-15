@@ -24,7 +24,7 @@ enum Entry {
                 let readiness = CallReadiness()
                 readiness.refresh()
                 for check in readiness.checks {
-                    let mark = check.status == .ok ? "OK  " : check.status == .warning ? "VARN" : "FEL "
+                    let mark = check.isInfo ? "INFO" : check.status == .ok ? "OK  " : check.status == .warning ? "VARN" : "FEL "
                     print("[\(mark)] \(check.title) – \(check.detail)")
                 }
                 exit(readiness.overall == .problem ? 1 : 0)

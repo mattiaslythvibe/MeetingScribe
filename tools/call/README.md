@@ -41,8 +41,10 @@ the call as your voice (the checklist warns about that).
 1. Connect your headset (e.g. AirPods) and make it the Mac's sound output.
 2. Double-click **`start.command`**. It
    - remembers that headset,
-   - sets the Mac's **input** to the headset's microphone and raises its input
-     volume to 80 % if it is lower (the other side of the call hears this level),
+   - sets the Mac's **input** to the headset's microphone,
+   - raises every real microphone below 50 % input volume to 80 % — the call may
+     use any of them (the Phone app has its own *Video › Mikrofon* choice), and
+     the other side hears that level,
    - sets the Mac's **output** to BlackHole 2ch,
    - starts `call-monitor`, which plays BlackHole on the headset (+12 dB).
 3. In MeetingScribe tick **Samtalsläge** and wait until the checklist is green.
@@ -62,7 +64,7 @@ Put overrides in `tools/call/config.local.sh` (git-ignored):
 ```bash
 GAIN=18                          # monitoring boost in dB, default 12
 HEADSET_UID="…:output"           # fixed headset instead of "the output at start"
-INPUT_VOLUME=0.8                 # mic input volume start.command raises a lower one to
+INPUT_VOLUME=0.8                 # input volume start.command raises mics below 50 % to
 CALL_DEVICE_UID="BlackHole2ch_UID"
 ```
 

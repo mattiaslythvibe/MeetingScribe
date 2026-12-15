@@ -19,6 +19,29 @@ enum AudioMixer {
     /// Gain limits for normalization, in dB. +24 is the EQ unit's maximum.
     static let maxBoostDB: Float = 24
     static let maxCutDB: Float = -12
+    /// Signal this far below the target speech level counts as background and
+    /// is expanded downwards.
+    static let noiseGateBelowSpeechDB: Float = 15
+
+    private static func makeNoiseExpander(thresholdDB: Float) -> AVAudioUnitEffect {
+        let unit = AVAudioUnitEffect(audioComponentDescription: AudioComponentDescription(
+            componentType: kAudioUnitType_Effect, componentSubType: kAudioUnitSubType_DynamicsProcessor,
+            componentManufacturer: kAudioUnitManufacturer_Apple, componentFlags: 0,
+            componentFlagsMask: 0))
+        let au = unit.audioUnit
+        func set(_ id: AudioUnitParameterID, _ value: Float) {
+            AudioUnitSetParameter(au, id, kAudioUnitScope_Global, 0, value, 0)
+        }
+        // Compression effectively off: threshold at the top with wide headroom.
+        set(kDynamicsProcessorParam_Threshold, 20)
+        set(kDynamicsProcessorParam_HeadRoom, 40)
+        set(kDynamicsProcessorParam_ExpansionThreshold, thresholdDB)
+        set(kDynamicsProcessorParam_ExpansionRatio, 4)
+        set(kDynamicsProcessorParam_AttackTime, 0.005)
+        set(kDynamicsProcessorParam_ReleaseTime, 0.25)
+        set(kDynamicsProcessorParam_OverallGain, 0)
+        return unit
+    }
 
     /// Gains (dB) applied per input in the last mix, for tests and logging.
     nonisolated(unsafe) static var lastGainsDB: [Float] = []
@@ -55,8 +78,14 @@ enum AudioMixer {
                 let eq = AVAudioUnitEQ(numberOfBands: 0)
                 eq.globalGain = gainDB
                 engine.attach(eq)
+                // Boosting the far end also boosts the line hiss between its
+                // lines; a downward expander pulls everything well below the
+                // speech level back down.
+                let gate = makeNoiseExpander(thresholdDB: targetSpeechDB - noiseGateBelowSpeechDB)
+                engine.attach(gate)
                 engine.connect(player, to: eq, format: file.processingFormat)
-                engine.connect(eq, to: engine.mainMixerNode, format: file.processingFormat)
+                engine.connect(eq, to: gate, format: file.processingFormat)
+                engine.connect(gate, to: engine.mainMixerNode, format: file.processingFormat)
                 anyGain = anyGain || gainDB > 0
                 lastGainsDB.append(gainDB)
             } else {
@@ -142,8 +171,8 @@ enum AudioMixer {
         return totalSeconds
     }
 
-    /// Loud-speech level of a file: the 90th percentile of 100 ms RMS windows,
-    /// counting only windows above -65 dBFS so silence does not drag it down.
+    /// Speech level of a file from 100 ms RMS windows above -65 dBFS: the
+    /// median of the windows within 15 dB of the loudest (99th percentile).
     /// Returns nil when the file is essentially silent.
     static func speechLevelDB(of file: AVAudioFile) -> Float? {
         let format = file.processingFormat
@@ -172,7 +201,14 @@ enum AudioMixer {
         }
         guard levels.count >= 3 else { return nil }
         levels.sort()
-        return levels[min(levels.count - 1, Int(Float(levels.count) * 0.9))]
+        // A fixed percentile fails when someone speaks only briefly: in a 40 s
+        // track with 2 s of speech the 90th percentile is background noise, and
+        // the voice gets boosted into the limiter. Instead anchor on the loud
+        // end (99th percentile, robust to a single click) and take the median
+        // of the windows within 15 dB of it — that is the speech, however short.
+        let top = levels[min(levels.count - 1, Int(Float(levels.count) * 0.99))]
+        let speech = levels.filter { $0 > top - 15 }
+        return speech[speech.count / 2]
     }
 
     private static func zero(_ buffer: AVAudioPCMBuffer) {

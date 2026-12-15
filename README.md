@@ -116,8 +116,12 @@ Requirements:
 
 **Level matching.** In call mode both tracks are brought to the same speech
 loudness before mixing (`AudioMixer`): each track's loud-speech level — the
-90th percentile of 100 ms RMS windows above −65 dBFS — is moved to −20 dBFS,
-within +24/−12 dB, and a peak limiter on the mix prevents clipping. Without it
+median of the 100 ms RMS windows within 15 dB of the loudest (99th
+percentile), so a voice that speaks for only a few seconds is still measured
+on its speech and not on the noise around it — is moved to −20 dBFS, within
++24/−12 dB. A downward expander per track (threshold 15 dB below the target
+speech level, ratio 4:1) keeps the boosted line hiss out of the pauses, and a
+peak limiter on the mix prevents clipping. Without it
 the far end sat 30–45 dB below the headset mic. Ordinary meetings are mixed as
 before.
 

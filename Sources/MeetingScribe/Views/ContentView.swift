@@ -143,6 +143,7 @@ private struct RecordControls: View {
 
     private func updateReadiness() {
         store.readiness.callDeviceUID = store.callDeviceUID
+        store.readiness.monitorGainDB = Float(store.monitorGainDB)
         if store.callMode { store.readiness.start() } else { store.readiness.stop() }
     }
 }
@@ -231,6 +232,7 @@ private struct CallChecklist: View {
         case .setOutputToCallDevice: return "Sätt utgång till BlackHole"
         case .setInput(_, let name): return "Använd \(name)"
         case .raiseInputVolume: return "Höj till \(Int(CallReadiness.fixedInputVolume * 100)) %"
+        case .startMonitor: return "Starta medhörning"
         }
     }
 }

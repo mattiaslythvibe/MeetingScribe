@@ -1,3 +1,4 @@
+import AppKit
 import CoreAudio
 import Foundation
 
@@ -21,6 +22,7 @@ final class CallReadiness: ObservableObject {
         case setOutputToCallDevice
         case setInput(AudioDeviceID, name: String)
         case raiseInputVolume(AudioDeviceID)
+        case startMonitor
     }
 
     /// Below this the other side of the call hears you faintly. Apps that
@@ -49,21 +51,134 @@ final class CallReadiness: ObservableObject {
     }
 
     var callDeviceUID: String = "BlackHole2ch_UID"
+    /// Monitoring boost in dB (Settings).
+    var monitorGainDB: Float = 12
     private var timer: Timer?
 
+    /// In-app play-through of the loopback device to the headset.
+    private let monitor = CallMonitor()
+    private var lastMonitorAttempt = Date.distantPast
+    private var monitorError: String?
+    /// Latest automatic action, shown in the checklist ("Kopplade om …").
+    @Published private(set) var lastAction: String?
+
+    /// The headset the call should be heard on: the output that was active
+    /// before routing to the loopback device. Kept across launches.
+    private var headsetUID: String? {
+        get { UserDefaults.standard.string(forKey: "callHeadsetUID") }
+        set { UserDefaults.standard.set(newValue, forKey: "callHeadsetUID") }
+    }
+
+    init() {
+        // Quitting with the output still on BlackHole would leave the Mac silent.
+        NotificationCenter.default.addObserver(
+            forName: NSApplication.willTerminateNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated { self?.disengage() }
+        }
+    }
+
+    /// Call mode switched on: route, monitor, and keep it that way.
     func start() {
+        engage(initial: true)
         refresh()
         guard timer == nil else { return }
         let t = Timer(timeInterval: 1, repeats: true) { [weak self] _ in
-            Task { @MainActor in self?.refresh() }
+            Task { @MainActor in
+                self?.engage()
+                self?.refresh()
+            }
         }
         RunLoop.main.add(t, forMode: .common)
         timer = t
     }
 
+    /// Call mode switched off: stop monitoring and give the output back.
     func stop() {
         timer?.invalidate()
         timer = nil
+        disengage()
+    }
+
+    // MARK: - Routing
+
+    /// Routes the Mac for a call and keeps it routed: output to the loopback
+    /// device, input to the headset's microphone, every microphone at a usable
+    /// volume, and the in-app monitor playing the loopback device on the
+    /// headset. Runs on every refresh as a watchdog — the output flips back to
+    /// AirPods when they reconnect, and the monitor stops when a device changes.
+    private func engage(initial: Bool = false) {
+        guard let callDevice = AudioDevices.device(forUID: callDeviceUID) else { return }
+        let callActive = AudioDevices.runningProcesses().contains {
+            $0.bundleID == "com.apple.avconferenced" && $0.isRunningOutput
+        }
+
+        if let output = AudioDevices.defaultDevice(input: false), output != callDevice {
+            // Whatever the output is now is the headset to monitor on.
+            if !AudioDevices.isAggregate(output) {
+                headsetUID = AudioDevices.uid(output)
+            }
+            // During a call macOS keeps the call on its device; switching here
+            // would only fight it every second. The checklist shows it red.
+            if !callActive {
+                if let mic = AudioDevices.microphone(matching: output) {
+                    AudioDevices.setDefault(mic, input: true)
+                }
+                AudioDevices.setDefault(callDevice, input: false)
+                lastAction = initial ? nil : "Utgången hade bytts till \(AudioDevices.name(output)) – kopplade om till \(AudioDevices.name(callDevice))."
+            }
+        }
+        if initial {
+            AudioDevices.raiseMicrophones(below: Self.minInputVolume, to: Self.fixedInputVolume)
+        }
+
+        ensureMonitor(callDevice: callDevice)
+    }
+
+    private func ensureMonitor(callDevice: AudioDeviceID) {
+        guard let headsetUID, AudioDevices.device(forUID: headsetUID) != nil else {
+            monitor.stop()
+            return
+        }
+        // Someone else (tools/call/start.command) already plays it: don't double up.
+        if !monitor.isRunning, externalMonitor(callDevice: callDevice) != nil { return }
+        let current = monitor.isRunning && monitor.headsetUID == headsetUID
+            && monitor.loopbackUID == callDeviceUID
+        guard !current, Date().timeIntervalSince(lastMonitorAttempt) > 2 else { return }
+        lastMonitorAttempt = Date()
+        do {
+            try monitor.start(loopbackUID: callDeviceUID, headsetUID: headsetUID, gainDB: monitorGainDB)
+            monitorError = nil
+        } catch {
+            monitorError = error.localizedDescription
+        }
+    }
+
+    private func externalMonitor(callDevice: AudioDeviceID) -> AudioDevices.Process? {
+        AudioDevices.runningProcesses().first { p in
+            p.pid != getpid() && p.inputDevices.contains(callDevice)
+                && p.outputDevices.contains(where: { $0 != callDevice })
+        }
+    }
+
+    private func disengage() {
+        monitor.stop()
+        lastAction = nil
+        guard let callDevice = AudioDevices.device(forUID: callDeviceUID),
+              AudioDevices.defaultDevice(input: false) == callDevice,
+              let headsetUID, let headset = AudioDevices.device(forUID: headsetUID)
+        else { return }
+        AudioDevices.setDefault(headset, input: false)
+    }
+
+    /// Restart monitoring with a new gain (Settings).
+    func restartMonitor() {
+        guard timer != nil else { return }
+        monitor.stop()
+        lastMonitorAttempt = .distantPast
+        if let callDevice = AudioDevices.device(forUID: callDeviceUID) {
+            ensureMonitor(callDevice: callDevice)
+        }
     }
 
     func apply(_ fix: Fix) {
@@ -72,6 +187,8 @@ final class CallReadiness: ObservableObject {
             if let id = AudioDevices.device(forUID: callDeviceUID) {
                 AudioDevices.setDefault(id, input: false)
             }
+        case .startMonitor:
+            restartMonitor()
         case .setInput(let id, _):
             AudioDevices.setDefault(id, input: true)
         case .raiseInputVolume(let id):
@@ -133,19 +250,25 @@ final class CallReadiness: ObservableObject {
 
         // 4. Something plays the loopback device on a headset
         let processes = AudioDevices.runningProcesses()
-        let monitor = processes.first { p in
-            p.pid != getpid() && p.inputDevices.contains(callDevice)
-                && p.outputDevices.contains(where: { $0 != callDevice })
-        }
-        if let monitor {
-            let to = monitor.outputDevices.filter { $0 != callDevice }.map(AudioDevices.name)
+        if monitor.isRunning, let headsetUID, let headset = AudioDevices.device(forUID: headsetUID) {
+            result.append(Check(id: "monitor", status: .ok,
+                                title: "Medhörning: \(AudioDevices.name(headset))",
+                                detail: "MeetingScribe spelar upp samtalet i dina hörlurar.", fix: nil))
+        } else if let external = externalMonitor(callDevice: callDevice) {
+            let to = external.outputDevices.filter { $0 != callDevice }.map(AudioDevices.name)
             result.append(Check(id: "monitor", status: .ok,
                                 title: "Medhörning: \(to.joined(separator: ", "))",
-                                detail: "Du hör motparten via \(monitor.label).", fix: nil))
+                                detail: "Du hör motparten via \(external.label).", fix: nil))
         } else {
+            let reason = headsetUID.flatMap(AudioDevices.device(forUID:)) == nil
+                ? "Anslut hörlurarna och välj dem som utgång – då startar medhörningen."
+                : (monitorError ?? "Medhörningen startar om automatiskt.")
             result.append(Check(id: "monitor", status: .warning, title: "Ingen medhörning",
-                                detail: "Du kommer inte att höra motparten. Kör tools/call/start.command.",
-                                fix: nil))
+                                detail: reason, fix: .startMonitor))
+        }
+        if let lastAction {
+            result.append(Check(id: "action", status: .ok, title: "Automatisk omkoppling",
+                                detail: lastAction, fix: nil, isInfo: true))
         }
 
         // 5. A call in progress: is it really going to the loopback device?
@@ -247,6 +370,32 @@ enum AudioDevices {
 
     static func name(_ device: AudioDeviceID) -> String {
         string(device, kAudioObjectPropertyName)
+    }
+
+    static func uid(_ device: AudioDeviceID) -> String {
+        string(device, kAudioDevicePropertyDeviceUID)
+    }
+
+    /// The microphone belonging to an output device: the device itself if it
+    /// has input streams, else an input device with the same name (AirPods
+    /// show up as two devices).
+    static func microphone(matching output: AudioDeviceID) -> AudioDeviceID? {
+        if hasInput(output) { return output }
+        let target = name(output)
+        return ids(system, kAudioHardwarePropertyDevices).first {
+            $0 != output && name($0) == target && hasInput($0)
+        }
+    }
+
+    /// Raises every real microphone (not virtual, not aggregate) below `minimum`.
+    static func raiseMicrophones(below minimum: Float, to target: Float) {
+        for device in ids(system, kAudioHardwarePropertyDevices) where hasInput(device) {
+            let transport = uint32(device, kAudioDevicePropertyTransportType)
+            guard transport != kAudioDeviceTransportTypeVirtual,
+                  transport != kAudioDeviceTransportTypeAggregate,
+                  let volume = inputVolume(device), volume < minimum else { continue }
+            setInputVolume(device, target)
+        }
     }
 
     static func device(forUID uid: String) -> AudioDeviceID? {

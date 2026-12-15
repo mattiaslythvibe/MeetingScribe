@@ -38,6 +38,14 @@ the call as your voice (the checklist warns about that).
 
 ## 2. Before every call
 
+**With MeetingScribe** you need none of the scripts: connect your headset, make
+it the sound output, and tick **Samtalsläge**. The app routes the Mac, starts
+monitoring, keeps it routed (re-routes if the headset reconnects) and restores
+the output when you untick call mode or quit. Wait for the green checklist, then
+press **Spela in samtal** and place or answer the call.
+
+**Without MeetingScribe** (e.g. recording with another app), use the scripts:
+
 1. Connect your headset (e.g. AirPods) and make it the Mac's sound output.
 2. Double-click **`start.command`**. It
    - remembers that headset,

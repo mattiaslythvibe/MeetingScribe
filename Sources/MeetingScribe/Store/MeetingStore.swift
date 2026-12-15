@@ -30,6 +30,8 @@ final class MeetingStore: ObservableObject {
     /// device (BlackHole) instead of system audio. See README, "Call mode".
     @AppStorage("callMode") var callMode: Bool = false
     @AppStorage("callDeviceUID") var callDeviceUID: String = "BlackHole2ch_UID"
+    /// Call mode: boost for playing the call on the headset, in dB.
+    @AppStorage("monitorGainDB") var monitorGainDB: Int = 12
 
     private var session: CaptureSession?
     private var recordingMeetingID: Meeting.ID?

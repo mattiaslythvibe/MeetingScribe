@@ -28,6 +28,21 @@ struct SettingsView: View {
                     .foregroundStyle(.secondary)
             }
 
+            Section("Samtalsläge") {
+                Stepper(value: $store.monitorGainDB, in: 0...24, step: 3) {
+                    Text("Förstärkning i hörlurarna: +\(store.monitorGainDB) dB")
+                }
+                .onChange(of: store.monitorGainDB) {
+                    store.readiness.monitorGainDB = Float(store.monitorGainDB)
+                    store.readiness.restartMonitor()
+                }
+                Text("Höj om du hör motparten svagt. macOS dämpar medhörningen när samtalet "
+                     + "använder hörlurarnas mikrofon, och volymknapparna styr BlackHole – "
+                     + "inte hörlurarna – medan samtalsläget är på.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+
             Section("Transkribering") {
                 Picker("Språk", selection: $store.language) {
                     ForEach(languages, id: \.0) { Text($0.1).tag($0.0) }

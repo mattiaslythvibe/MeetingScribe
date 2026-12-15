@@ -111,11 +111,24 @@ Requirements — step-by-step setup, including installing BlackHole, is in
 - [BlackHole 2ch](https://existential.audio/blackhole/) installed
   (`brew install blackhole-2ch`), and the Mac's sound output set to BlackHole
   **before** the call starts — so the call goes there.
-- Something that plays BlackHole on your headset so you can hear the call:
-  `tools/call/start.command` sets up the routing and starts `call-monitor` for
-  that (a multi-output device does not work — the call daemon refuses it).
+- Something that plays BlackHole on your headset so you can hear the call —
+  the app does this itself (below); a multi-output device does not work, the
+  call daemon refuses it.
 - The **system input** set to the microphone you want recorded (e.g. AirPods).
 - The microphone permission covers reading BlackHole; no new grant is needed.
+
+**Automatic routing.** Ticking Samtalsläge routes the Mac for a call
+(`CallReadiness` + `Audio/CallMonitor.swift`): the current output is remembered
+as the headset, the input is set to its microphone, mics below 50 % input
+volume are raised to 80 %, the output is set to BlackHole, and an in-app
+monitor plays BlackHole on the headset (gain in Settings, default +12 dB,
+soft-limited). A watchdog runs every second while call mode is on: if the
+output flips back to the headset (AirPods reconnecting) it is routed again —
+except during a call, where macOS keeps the call on its device and the
+checklist shows it red — and a monitor stopped by a device change is
+restarted. Unticking call mode, or quitting, stops the monitor and gives the
+output back to the headset. If `tools/call/start.command` is already
+monitoring, the app does not start a second monitor.
 
 **Level matching.** In call mode both tracks are brought to the same speech
 loudness before mixing (`AudioMixer`): each track's loud-speech level — the
@@ -137,7 +150,7 @@ button shows, live, whether the Mac is routed for a call (`Audio/CallReadiness.s
 | Output = BlackHole | the call would bypass the recording — macOS switches output back to AirPods when they reconnect |
 | Input = a real microphone | input is BlackHole or an aggregate containing it, so the call is recorded as *your* voice |
 | Mic input volume ≥ 50 % | apps that auto-adjust the mic (Zoom, Teams) can leave it near 25 %, and the other side of the call then hears you faintly — fix button raises it to 80 % |
-| Play-through running | some process reads BlackHole and plays it elsewhere — otherwise you will not hear the far end |
+| Play-through running | the app's own monitor (or another process) plays BlackHole on the headset — otherwise you will not hear the far end |
 | Call microphone | during a call: which mic the call uses (the Phone app picks its own under *Video › Mikrofon*, private until the call runs) and whether its input volume is too low |
 | Call in progress via BlackHole | the call daemon (`avconferenced`) is actually sending to BlackHole; a call locks to the output that was current when it started |
 
@@ -212,7 +225,8 @@ Sources/MeetingScribe/
   Models/Meeting.swift            meeting, segments, speaker names
   Audio/CaptureSession.swift      ScreenCaptureKit, mic + system audio
   Audio/DeviceCapture.swift       call mode: record a loopback input device
-  Audio/CallReadiness.swift       call mode: routing checklist, Core Audio helpers
+  Audio/CallReadiness.swift       call mode: routing, watchdog, checklist, Core Audio helpers
+  Audio/CallMonitor.swift         call mode: plays BlackHole on the headset
   Audio/AudioMixer.swift          offline mixdown to mono AAC
   Network/ElevenLabsClient.swift  upload and segment grouping
   Network/KeychainStore.swift     API key in the keychain

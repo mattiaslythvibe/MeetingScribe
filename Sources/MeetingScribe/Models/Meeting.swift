@@ -32,6 +32,13 @@ struct Meeting: Codable, Identifiable, Hashable {
     var state: TranscriptionState = .none
     var errorMessage: String?
     var language: String = "swe"
+    // Summary. Optional so meeting.json files written before summaries
+    // existed still decode.
+    var summary: String?
+    /// Model id that wrote the summary, e.g. "global.moonshotai.kimi-k3".
+    var summaryModel: String?
+    var summarizedAt: Date?
+    var summaryError: String?
 
     /// Speaker ids in first-appearance order.
     var speakerIDs: [String] {

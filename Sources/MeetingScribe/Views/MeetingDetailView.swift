@@ -9,16 +9,23 @@ struct MeetingDetailView: View {
 
     @State private var titleDraft = ""
     @State private var showSpeakers = true
+    @State private var tab: Tab = .transcript
+
+    private enum Tab: Hashable { case transcript, summary }
 
     private var isBusy: Bool { store.busyMeetingIDs.contains(meeting.id) }
+    private var isSummarizing: Bool { store.summarizingMeetingIDs.contains(meeting.id) }
 
     var body: some View {
         VStack(spacing: 0) {
             header
             Divider()
             HStack(spacing: 0) {
-                transcript
-                if showSpeakers {
+                switch tab {
+                case .transcript: transcript
+                case .summary: SummaryPane(meeting: meeting)
+                }
+                if showSpeakers && tab == .transcript {
                     Divider()
                     SpeakerPanel(meeting: meeting)
                         .frame(width: 260)
@@ -85,6 +92,14 @@ struct MeetingDetailView: View {
                     .font(.caption)
                     .foregroundStyle(.orange)
             }
+
+            Picker("", selection: $tab) {
+                Text("Transkript").tag(Tab.transcript)
+                Text("Sammanfattning").tag(Tab.summary)
+            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+            .frame(maxWidth: 320)
         }
         .padding(16)
     }
@@ -138,9 +153,24 @@ struct MeetingDetailView: View {
             .disabled(isBusy)
         }
         ToolbarItem {
+            Button {
+                tab = .summary
+                Task { await store.summarize(meeting) }
+            } label: {
+                Label(meeting.summary == nil ? "Sammanfatta" : "Sammanfatta igen",
+                      systemImage: "sparkles")
+            }
+            .help("Sammanfatta mötet med Kimi K3")
+            .disabled(meeting.segments.isEmpty || isSummarizing || isBusy)
+        }
+        ToolbarItem {
             Menu {
                 Button("Exportera text…") { export(store.exportText(for: meeting), ext: "txt") }
                 Button("Exportera SRT…") { export(store.exportSRT(for: meeting), ext: "srt") }
+                Button("Exportera sammanfattning…") {
+                    export(store.exportSummary(for: meeting), ext: "md")
+                }
+                .disabled(meeting.summary == nil)
                 Divider()
                 Button("Visa i Finder") {
                     NSWorkspace.shared.activateFileViewerSelecting(
@@ -163,9 +193,170 @@ struct MeetingDetailView: View {
     private func export(_ content: String, ext: String) {
         let panel = NSSavePanel()
         panel.nameFieldStringValue = "\(meeting.title).\(ext)"
-        panel.allowedContentTypes = [ext == "srt" ? .plainText : .plainText]
+        panel.allowedContentTypes = [UTType(filenameExtension: ext) ?? .plainText]
         guard panel.runModal() == .OK, let url = panel.url else { return }
         try? content.write(to: url, atomically: true, encoding: .utf8)
+    }
+}
+
+// MARK: - Summary
+
+private struct SummaryPane: View {
+    @EnvironmentObject private var store: MeetingStore
+    let meeting: Meeting
+    @State private var copied = false
+
+    private var isSummarizing: Bool { store.summarizingMeetingIDs.contains(meeting.id) }
+
+    var body: some View {
+        if isSummarizing && meeting.summary == nil {
+            VStack(spacing: 12) {
+                ProgressView()
+                Text("Sammanfattar med Kimi K3… det kan ta en minut.")
+                    .foregroundStyle(.secondary)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else if let summary = meeting.summary {
+            VStack(spacing: 0) {
+                HStack(spacing: 10) {
+                    Button {
+                        NSPasteboard.general.clearContents()
+                        NSPasteboard.general.setString(store.exportSummary(for: meeting),
+                                                       forType: .string)
+                        copied = true
+                        Task {
+                            try? await Task.sleep(nanoseconds: 1_500_000_000)
+                            copied = false
+                        }
+                    } label: {
+                        Label(copied ? "Kopierad" : "Kopiera sammanfattning",
+                              systemImage: copied ? "checkmark" : "doc.on.doc")
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .keyboardShortcut("c", modifiers: [.command, .shift])
+                    .help("Kopiera sammanfattningen som Markdown (⇧⌘C)")
+
+                    if isSummarizing {
+                        ProgressView().controlSize(.small)
+                        Text("Gör en ny sammanfattning…").font(.caption).foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    Text(caption)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 10)
+                if let error = meeting.summaryError {
+                    errorLabel(error).padding(.horizontal, 16).padding(.bottom, 8)
+                }
+                Divider()
+                ScrollView {
+                    MarkdownText(markdown: summary)
+                        .textSelection(.enabled)
+                        .frame(maxWidth: 720, alignment: .leading)
+                        .padding(20)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+            }
+        } else {
+            VStack(spacing: 12) {
+                Image(systemName: "sparkles")
+                    .font(.system(size: 36))
+                    .foregroundStyle(.tertiary)
+                Text(meeting.segments.isEmpty
+                     ? "Transkribera mötet först, sedan kan det sammanfattas."
+                     : "Ingen sammanfattning ännu.")
+                    .foregroundStyle(.secondary)
+                if let error = meeting.summaryError {
+                    errorLabel(error).frame(maxWidth: 480)
+                }
+                if !meeting.segments.isEmpty {
+                    Button("Sammanfatta med Kimi K3") {
+                        Task { await store.summarize(meeting) }
+                    }
+                    .buttonStyle(.borderedProminent)
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+    }
+
+    private var caption: String {
+        var parts: [String] = []
+        if let model = meeting.summaryModel {
+            parts.append(model.contains("kimi") ? "Kimi K3" : model.contains("nova") ? "Nova 2 Lite" : model)
+        }
+        if let date = meeting.summarizedAt {
+            parts.append(date.formatted(date: .abbreviated, time: .shortened))
+        }
+        return parts.joined(separator: " · ")
+    }
+
+    private func errorLabel(_ message: String) -> some View {
+        Label(message, systemImage: "exclamationmark.triangle")
+            .font(.caption)
+            .foregroundStyle(.orange)
+            .fixedSize(horizontal: false, vertical: true)
+    }
+}
+
+/// Renders the block structure the summary uses (headings, bullets,
+/// paragraphs); inline Markdown such as **bold** is handled by Text.
+struct MarkdownText: View {
+    let markdown: String
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            ForEach(Array(Self.blocks(markdown).enumerated()), id: \.offset) { _, block in
+                switch block {
+                case .heading(let level, let text):
+                    Text(inline(text))
+                        .font(level <= 1 ? .title2.bold() : level == 2 ? .title3.bold() : .headline)
+                        .padding(.top, 10)
+                case .bullet(let indent, let text):
+                    HStack(alignment: .firstTextBaseline, spacing: 6) {
+                        Text("•").foregroundStyle(.secondary)
+                        Text(inline(text)).fixedSize(horizontal: false, vertical: true)
+                    }
+                    .padding(.leading, CGFloat(indent) * 16)
+                case .paragraph(let text):
+                    Text(inline(text)).fixedSize(horizontal: false, vertical: true)
+                }
+            }
+        }
+    }
+
+    enum Block: Equatable {
+        case heading(Int, String)
+        case bullet(Int, String)
+        case paragraph(String)
+    }
+
+    nonisolated static func blocks(_ markdown: String) -> [Block] {
+        var result: [Block] = []
+        for raw in markdown.components(separatedBy: .newlines) {
+            let leading = raw.prefix { $0 == " " }.count
+            let line = raw.trimmingCharacters(in: .whitespaces)
+            if line.isEmpty { continue }
+            if line.hasPrefix("#") {
+                let level = line.prefix { $0 == "#" }.count
+                result.append(.heading(level, line.dropFirst(level).trimmingCharacters(in: .whitespaces)))
+            } else if line.hasPrefix("- ") || line.hasPrefix("* ") || line.hasPrefix("+ ") {
+                result.append(.bullet(leading / 2, String(line.dropFirst(2))))
+            } else if let match = line.firstMatch(of: #/^(\d+)[.)]\s+(.*)$/#) {
+                result.append(.bullet(leading / 2, "\(match.1). \(match.2)"))
+            } else {
+                result.append(.paragraph(line))
+            }
+        }
+        return result
+    }
+
+    private func inline(_ text: String) -> AttributedString {
+        (try? AttributedString(markdown: text,
+                               options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)))
+            ?? AttributedString(text)
     }
 }
 

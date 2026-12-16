@@ -1,18 +1,23 @@
 import Foundation
 import Security
 
-/// Stores the ElevenLabs API key in the login keychain rather than in
-/// UserDefaults, so it never lands in a plist in plain text.
+/// Stores API keys in the login keychain rather than in UserDefaults, so they
+/// never land in a plist in plain text.
 enum KeychainStore {
 
-    private static let service = "se.gradientvibe.meetingscribe"
-    private static let account = "elevenlabs-api-key"
+    enum Item: String {
+        case elevenLabs = "elevenlabs-api-key"
+        /// Amazon Bedrock API key (bearer token) for meeting summaries.
+        case bedrock = "bedrock-api-key"
+    }
 
-    static func save(_ key: String) {
+    private static let service = "se.gradientvibe.meetingscribe"
+
+    static func save(_ key: String, for item: Item = .elevenLabs) {
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
-            kSecAttrAccount as String: account,
+            kSecAttrAccount as String: item.rawValue,
         ]
         SecItemDelete(query as CFDictionary)
 
@@ -23,11 +28,11 @@ enum KeychainStore {
         SecItemAdd(insert as CFDictionary, nil)
     }
 
-    static func load() -> String? {
+    static func load(_ item: Item = .elevenLabs) -> String? {
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
-            kSecAttrAccount as String: account,
+            kSecAttrAccount as String: item.rawValue,
             kSecReturnData as String: true,
             kSecMatchLimit as String: kSecMatchLimitOne,
         ]

@@ -5,7 +5,8 @@
 # MeetingScribe
 
 A native macOS app that records meetings and transcribes them with ElevenLabs
-Scribe v2, with speaker naming and manual correction of misattributed lines.
+Scribe v2, with speaker naming and manual correction of misattributed lines,
+and summarizes them with Kimi K3 on Amazon Bedrock.
 
 A prototype — it works, but it is not hardened for daily use. See *Known
 limitations*. The user interface is in Swedish.
@@ -90,6 +91,47 @@ Right-clicking a line moves it to a different speaker. This is not cosmetic:
 diarization regularly gets short interjections wrong ("Okay.", "Right"),
 assigning them to whoever is speaking around them. The plus button creates an
 extra speaker to move lines to, for someone the model did not find.
+
+## Summaries (Sammanfattning)
+
+Each transcribed meeting can be summarized into Markdown with four sections —
+overview, decisions, action items (owner, task, deadline) and open
+questions/risks — in the transcript's language. Switch the meeting view to
+**Sammanfattning**; **Kopiera sammanfattning** (⇧⌘C) puts the summary, with
+title and date, on the clipboard as Markdown. It can also be exported as `.md`.
+
+**Setup.** In Settings → *Sammanfattning*, paste a Bedrock API key (bearer
+token, region `us-east-1`) and press *Testa anslutning*. The key goes in the
+keychain next to the ElevenLabs key. With *Sammanfatta automatiskt* on (the
+default), every finished transcription is summarized straight away.
+
+**Context.** Settings → *Kontext för sammanfattningar* holds a background
+document sent with every summary: companies, people and roles, glossary, and
+likely speech-recognition misspellings ("Crew rig", "Bolagskällen", "Kulifi").
+It is saved to `~/Library/Application Support/MeetingScribe/context.md` and
+never enters the repo, which is public: the built-in text
+(`Models/DefaultContext.swift`) is only a generic template with headings for
+companies, people, customers and a glossary, and *Återställ standard* brings
+that template back. The prompt tells the model to use it
+only to resolve names, never as a source of facts.
+
+**Models and errors** (`Network/BedrockClient.swift`). The app calls the
+Bedrock **Converse** REST API directly with the bearer token — no AWS SDK.
+
+- Primary `global.moonshotai.kimi-k3`, fallback `global.amazon.nova-2-lite-v1:0`;
+  both, plus region and token limits, live in `SummaryConfig`.
+- Kimi K3 rejects `temperature`, so it is only sent to Nova (0.2).
+- Kimi K3 returns a `reasoningContent` block before the answer; only `text`
+  blocks are used. Reasoning counts against `maxTokens` (6000). An empty answer
+  with `stopReason=max_tokens` is retried once at 12000, then falls to Nova.
+- Throttling / unavailable / 5xx: up to 4 attempts with exponential backoff,
+  then Nova. Any other Kimi error also falls back to Nova.
+- `AccessDeniedException` (bad key, or a model the key does not cover) is shown
+  at once — no retry, no fallback.
+- Transcripts over 100 000 words go straight to Nova (1M-token input).
+- 300 s timeout. Model, latency, token usage and stop reason are logged to the
+  unified log (subsystem `se.gradientvibe.meetingscribe`, category `summary`);
+  the key and the transcript are not.
 
 ## Call mode (Samtalsläge)
 
@@ -225,6 +267,12 @@ ELEVENLABS_API_KEY=sk_... ./build/MeetingScribe.app/Contents/MacOS/MeetingScribe
 
 Without an audio file the API step is skipped and the rest still runs.
 
+Section [6] checks the summary client against a fake Bedrock endpoint: the
+reasoning block before the text, throttling → retries → Nova, AccessDenied
+without fallback, the max_tokens retry, long transcripts, and decoding of
+meetings saved before summaries existed. With a Bedrock key — from
+`AWS_BEARER_TOKEN_BEDROCK` or the keychain — it also makes one live call to Kimi K3 and one live summary.
+
 ## Known limitations
 
 - **The interface has not been visually reviewed.** The logic is verified by the
@@ -235,8 +283,11 @@ Without an audio file the API step is skipped and the rest still runs.
   automatically.
 - **The upload shows no progress bar**, only a spinner. An hour-long meeting
   takes a bit over two minutes.
-- **The audio leaves your machine.** Everything is sent to ElevenLabs. For
+- **The audio leaves your machine.** Everything is sent to ElevenLabs, and
+  the transcript plus the context to Amazon Bedrock when summarizing. For
   sensitive material, use a local pipeline (e.g. KB-Whisper) instead.
+- **No chunking for extreme lengths.** Transcripts beyond Nova 2 Lite's 1M
+  tokens (dozens of hours) are not split and summarized in parts.
 - **Call mode needs BlackHole and the routing around it** set up outside the app
   (see *Call mode*). If the device engine restarts in the first second or two,
   the first moments of the far end can be lost; later restarts are padded.
@@ -249,15 +300,18 @@ Without an audio file the API step is skipped and the rest still runs.
 Sources/MeetingScribe/
   MeetingScribeApp.swift          launch, dispatch to self-test or UI
   SelfTest.swift                  headless checks
-  Models/Meeting.swift            meeting, segments, speaker names
+  SummarySelfTest.swift           summary checks against a fake Bedrock endpoint
+  Models/Meeting.swift            meeting, segments, speaker names, summary
+  Models/DefaultContext.swift     generic template for the summary context
   Audio/CaptureSession.swift      ScreenCaptureKit, mic + system audio
   Audio/DeviceCapture.swift       call mode: record a loopback input device
   Audio/CallReadiness.swift       call mode: routing, watchdog, checklist, Core Audio helpers
   Audio/CallMonitor.swift         call mode: plays BlackHole on the headset
   Audio/AudioMixer.swift          offline mixdown to mono AAC
   Network/ElevenLabsClient.swift  upload and segment grouping
-  Network/KeychainStore.swift     API key in the keychain
-  Store/MeetingStore.swift        library, recording, transcription, export
+  Network/BedrockClient.swift     summaries: Converse API, Kimi K3 + Nova fallback
+  Network/KeychainStore.swift     API keys in the keychain
+  Store/MeetingStore.swift        library, recording, transcription, summary, export
   Views/                          the interface
 tools/call/                       BlackHole routing + headset monitoring for call mode
 ```

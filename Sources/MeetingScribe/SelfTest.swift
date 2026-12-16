@@ -48,6 +48,30 @@ enum SelfTest {
             check("mixern körde utan fel", false, "\(error)")
         }
 
+        // Call track that opens with ringback: 4 s of tone ~30 dB above the far
+        // end's speech, then a minute of short phrases around -56 dBFS. The
+        // speech level must follow the phrases, not the tone, or the far end
+        // ends up under-boosted and gated out of the mix.
+        do {
+            let call = tmp.appendingPathComponent("call.caf")
+            var parts: [(Double, Float)] = [(4.0, -27), (1.0, -130)]
+            for _ in 0..<30 { parts += [(1.0, -56), (1.0, -120)] }
+            try writeLevels(to: call, parts: parts)
+            let level = AudioMixer.speechLevelDB(of: try AVAudioFile(forReading: call))
+            check("talnivån följer motparten, inte signaltonen",
+                  level.map { abs($0 + 56) < 3 } ?? false,
+                  level.map { String(format: "%.1f dB", $0) } ?? "ingen")
+            // Brief speech in a long, quiet track must still be found.
+            let brief = tmp.appendingPathComponent("brief.caf")
+            try writeLevels(to: brief, parts: [(38.0, -80), (2.0, -30)])
+            let briefLevel = AudioMixer.speechLevelDB(of: try AVAudioFile(forReading: brief))
+            check("kort tal i lång tystnad hittas",
+                  briefLevel.map { abs($0 + 30) < 3 } ?? false,
+                  briefLevel.map { String(format: "%.1f dB", $0) } ?? "ingen")
+        } catch {
+            check("talnivåtestet körde utan fel", false, "\(error)")
+        }
+
         // 2. Segment grouping + naming + export ---------------------------
         print("\n[2] Segment, talarnamn och export")
         var meeting = Meeting(title: "Testmöte", createdAt: Date(), duration: 12,
@@ -153,6 +177,26 @@ enum SelfTest {
     }
 
     /// Writes a mono sine wave, used as synthetic capture input.
+    /// Writes a 440 Hz tone whose RMS steps through the given (seconds, dBFS) parts.
+    private static func writeLevels(to url: URL, parts: [(Double, Float)]) throws {
+        let format = AVAudioFormat(standardFormatWithSampleRate: 48_000, channels: 1)!
+        let file = try AVAudioFile(forWriting: url, settings: format.settings,
+                                   commonFormat: .pcmFormatFloat32, interleaved: false)
+        var phase = 0
+        for (seconds, db) in parts {
+            let frames = AVAudioFrameCount(seconds * format.sampleRate)
+            let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: frames)!
+            buffer.frameLength = frames
+            let amplitude = Float(pow(10, Double(db) / 20) * 2.squareRoot())
+            let data = buffer.floatChannelData![0]
+            for i in 0..<Int(frames) {
+                data[i] = amplitude * Float(sin(2 * .pi * 440 * Double(phase + i) / format.sampleRate))
+            }
+            phase += Int(frames)
+            try file.write(from: buffer)
+        }
+    }
+
     private static func writeTone(to url: URL, frequency: Double, seconds: Double) throws {
         let format = AVAudioFormat(standardFormatWithSampleRate: 48_000, channels: 1)!
         let file = try AVAudioFile(forWriting: url, settings: format.settings,

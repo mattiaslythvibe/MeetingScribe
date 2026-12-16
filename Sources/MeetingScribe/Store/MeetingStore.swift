@@ -24,6 +24,14 @@ final class MeetingStore: ObservableObject {
     @Published private(set) var busyMeetingIDs: Set<Meeting.ID> = []
     @Published var errorMessage: String?
 
+    // Summary state
+    @Published private(set) var summarizingMeetingIDs: Set<Meeting.ID> = []
+    /// Background for the summary model: companies, people, jargon. Saved as
+    /// context.md next to the meetings folder.
+    @Published var summaryContext: String = ""
+    /// Summarize straight after a transcription when a Bedrock key is set.
+    @AppStorage("autoSummarize") var autoSummarize: Bool = true
+
     @AppStorage("language") var language: String = "swe"
     @AppStorage("numSpeakers") var numSpeakers: Int = 0  // 0 = auto
     /// Call mode: record the far end of a phone/FaceTime call from a loopback
@@ -39,13 +47,16 @@ final class MeetingStore: ObservableObject {
     private var startedAt: Date?
 
     private let root: URL
+    private let contextURL: URL
 
     init() {
         let base = FileManager.default.urls(for: .applicationSupportDirectory,
                                             in: .userDomainMask)[0]
         root = base.appendingPathComponent("MeetingScribe/Meetings", isDirectory: true)
         try? FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        contextURL = base.appendingPathComponent("MeetingScribe/context.md")
         reload()
+        loadContext()
     }
 
     // MARK: - Library
@@ -306,6 +317,10 @@ final class MeetingStore: ObservableObject {
             if let duration, fresh.duration == 0 { fresh.duration = duration }
             // Keep any names the user already assigned to these speaker ids.
             save(fresh)
+            if autoSummarize, KeychainStore.load(.bedrock) != nil {
+                // Its own task, so the transcription spinner ends now.
+                Task { await self.summarize(fresh) }
+            }
         } catch {
             guard var fresh = self.meeting(meeting.id) else { return }
             fresh.state = .failed
@@ -313,6 +328,62 @@ final class MeetingStore: ObservableObject {
             save(fresh)
             errorMessage = error.localizedDescription
         }
+    }
+
+    // MARK: - Summary
+
+    func loadContext() {
+        if let text = try? String(contentsOf: contextURL, encoding: .utf8) {
+            summaryContext = text
+        } else {
+            // First run: start from the bundled background on Gradient Vibe
+            // and its companies, which the user can edit in Settings.
+            summaryContext = DefaultContext.text
+        }
+    }
+
+    func saveContext(_ text: String) {
+        summaryContext = text
+        try? FileManager.default.createDirectory(
+            at: contextURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try? text.write(to: contextURL, atomically: true, encoding: .utf8)
+    }
+
+    /// Writes a summary with Kimi K3 on Bedrock (Nova 2 Lite as fallback),
+    /// using the transcript with speaker names and the saved context.
+    func summarize(_ meeting: Meeting) async {
+        guard let apiKey = KeychainStore.load(.bedrock) else {
+            errorMessage = SummaryError.missingKey.localizedDescription
+            return
+        }
+        guard !meeting.segments.isEmpty else {
+            errorMessage = SummaryError.noTranscript.localizedDescription
+            return
+        }
+        guard !summarizingMeetingIDs.contains(meeting.id) else { return }
+        summarizingMeetingIDs.insert(meeting.id)
+        defer { summarizingMeetingIDs.remove(meeting.id) }
+
+        let client = BedrockClient(apiKey: apiKey)
+        let transcript = exportText(for: meeting)
+        do {
+            let result = try await client.summarize(transcript: transcript, context: summaryContext)
+            guard var fresh = self.meeting(meeting.id) else { return }
+            fresh.summary = result.text
+            fresh.summaryModel = result.model
+            fresh.summarizedAt = Date()
+            fresh.summaryError = nil
+            save(fresh)
+        } catch {
+            guard var fresh = self.meeting(meeting.id) else { return }
+            fresh.summaryError = error.localizedDescription
+            save(fresh)
+        }
+    }
+
+    func exportSummary(for meeting: Meeting) -> String {
+        guard let summary = meeting.summary else { return "" }
+        return "# \(meeting.title)\n\(meeting.createdAt.formatted())\n\n\(summary)\n"
     }
 
     // MARK: - Speaker tagging

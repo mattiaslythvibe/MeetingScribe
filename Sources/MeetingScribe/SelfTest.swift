@@ -145,6 +145,9 @@ enum SelfTest {
             print("  SKIP  ingen API-nyckel eller ljudfil angiven")
         }
 
+        // 6. Summary (Bedrock, mocked) -----------------------------------
+        await SummarySelfTest.run(check: check)
+
         // 5. Existing library --------------------------------------------
         print("\n[5] Befintligt bibliotek")
         let library = FileManager.default.urls(for: .applicationSupportDirectory,

@@ -135,13 +135,20 @@ output back to the headset. If `tools/call/start.command` is already
 monitoring, the app does not start a second monitor.
 
 **Level matching.** In call mode both tracks are brought to the same speech
-loudness before mixing (`AudioMixer`): each track's loud-speech level — the
-median of the 100 ms RMS windows within 15 dB of the loudest (99th
-percentile), so a voice that speaks for only a few seconds is still measured
-on its speech and not on the noise around it — is moved to −20 dBFS, within
+loudness before mixing (`AudioMixer`): each track's speech level — the
+median of the densest 15 dB band among the 100 ms RMS windows that lie 15 dB
+above the track's noise floor — is moved to −20 dBFS, within
 +48/−12 dB (a call reaches BlackHole around −50 dBFS, so the far end often
-needs +40 dB). A track whose loud end is not 15 dB above its own noise floor
-holds no speech (an idle headset mic) and is not boosted. A downward expander per track (threshold 15 dB below the target
+needs +40 dB). The gain is one fixed value per track, measured over the
+whole call after it ends; it does not adjust as the call goes. Only windows
+above the noise floor count, so a voice that speaks for just a few seconds is
+still measured on its speech. Taking the densest band rather than the loudest
+end matters: a call track often opens with a few seconds of ringback tone
+some 30 dB above the far end's speech, and when the level was anchored on the
+loudest windows that tone set the gain, the far end got +12 dB instead of
++45, and the expander below then removed it from the mix. A track with
+nothing 15 dB above its own noise floor holds no speech (an idle headset mic)
+and is not boosted. A downward expander per track (threshold 15 dB below the target
 speech level, ratio 4:1) keeps the boosted line hiss out of the pauses, and a
 peak limiter on the mix prevents clipping. Without it
 the far end sat 30–45 dB below the headset mic. Ordinary meetings are mixed as
@@ -151,6 +158,12 @@ before.
 `diagnostics.txt` (routing, device-capture and mic counters, speech levels,
 gains) to its meeting folder, and the raw `system.caf`/`mic.caf` tracks of the
 latest call are kept (older calls' raw tracks are deleted, ~25 MB a minute).
+After a mixer fix the latest call can be mixed again from them; the old mix is
+kept as `audio-before-remix.m4a`, then press **Transkribera igen** in the app:
+
+```bash
+build/MeetingScribe.app/Contents/MacOS/MeetingScribe --remix ~/Library/Application\ Support/MeetingScribe/Meetings/<uuid>
+```
 
 **Readiness checklist.** With call mode ticked, a checklist under the record
 button shows, live, whether the Mac is routed for a call (`Audio/CallReadiness.swift`):

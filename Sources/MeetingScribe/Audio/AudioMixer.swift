@@ -184,7 +184,7 @@ enum AudioMixer {
     }
 
     /// Speech level of a file from 100 ms RMS windows: the median of the
-    /// windows within 15 dB of the loudest (99th percentile). Nil when the
+    /// densest 15 dB band of windows above the noise floor. Nil when the
     /// loud end is not clearly above the track's noise floor — no speech.
     /// Returns nil when the file is essentially silent.
     static func speechLevelDB(of file: AVAudioFile) -> Float? {
@@ -223,9 +223,25 @@ enum AudioMixer {
         // the voice gets boosted into the limiter. Instead anchor on the loud
         // end (99th percentile, robust to a single click) and take the median
         // of the windows within 15 dB of it — that is the speech, however short.
-        let top = levels[min(levels.count - 1, Int(Float(levels.count) * 0.99))]
-        guard top - floor >= minSpeechAboveFloorDB else { return nil }
-        let speech = levels.filter { $0 > top - 15 }
+        //
+        // Not the loudest end, though: a call track often opens with a few
+        // seconds of ringback or connect tones some 30 dB above the far end's
+        // speech. Anchored on the loud end, that tone became the "speech"
+        // level, the far end got 12 dB instead of ~40, and the noise expander
+        // then pulled it out of the mix entirely. So take the windows clearly
+        // above the noise floor and find the 15 dB band that holds the most of
+        // them — the speech, which runs through the whole track, outweighs a
+        // tone of a few seconds; a voice that speaks only briefly in silence
+        // is still all there is above the floor. Ties go to the louder band.
+        let active = levels.filter { $0 >= floor + minSpeechAboveFloorDB }
+        guard !active.isEmpty else { return nil }
+        let band: Float = 15
+        var bestTop = 0, bestCount = 0, low = 0
+        for high in active.indices {
+            while active[low] < active[high] - band { low += 1 }
+            if high - low + 1 >= bestCount { bestCount = high - low + 1; bestTop = high }
+        }
+        let speech = active.filter { $0 <= active[bestTop] && $0 >= active[bestTop] - band }
         return speech[speech.count / 2]
     }
 

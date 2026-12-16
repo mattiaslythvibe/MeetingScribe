@@ -91,6 +91,11 @@ enum SelfTest {
         await store.delete(meeting)
         check("mötet gick att radera", !FileManager.default.fileExists(atPath: json.path))
 
+        // Call meter: the far end arrives around -55 dBFS and must still move it.
+        check("samtalsmätaren rör sig för tyst motpart",
+              DeviceCapture.meterLevel(db: -55) > 0.25 && DeviceCapture.meterLevel(db: -85) == 0,
+              String(format: "-55 dB → %.2f", DeviceCapture.meterLevel(db: -55)))
+
         // 4. ElevenLabs ---------------------------------------------------
         print("\n[4] ElevenLabs")
         let key = ProcessInfo.processInfo.environment["ELEVENLABS_API_KEY"] ?? KeychainStore.load()

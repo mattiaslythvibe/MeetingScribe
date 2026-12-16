@@ -28,6 +28,9 @@ prebuilt release: the app is ad-hoc signed, so it has to be built locally.
    screen-recording permission — both are needed, the latter to capture system
    audio.
 3. Grant them, restart the app, and record.
+4. Stop with **Stoppa och transkribera**, or throw the recording away with
+   **Avbryt och radera** (cancel and delete). After a confirmation the capture
+   stops, the meeting folder is deleted and nothing is sent for transcription.
 
 ## Permissions and rebuilds
 
@@ -164,7 +167,10 @@ button shows, live, whether the Mac is routed for a call (`Audio/CallReadiness.s
 
 Output and input problems have a fix button. While recording, only rows that
 need attention are shown, together with separate level meters for *Du* (you)
-and *Motpart* (far end). The same checklist from the command line:
+and *Motpart* (far end). The far end reaches BlackHole very quietly (speech
+around −55 dBFS is normal; the mixer levels it afterwards), so the *Motpart*
+meter spans −75…−15 dB instead of the mic meter's −50…0 dB. The same checklist
+from the command line:
 
 ```bash
 build/MeetingScribe.app/Contents/MacOS/MeetingScribe --callcheck   # exit 1 if not ready
@@ -210,7 +216,7 @@ Without an audio file the API step is skipped and the rest still runs.
 
 - **The interface has not been visually reviewed.** The logic is verified by the
   self-test, but nobody has looked at the layout in use.
-- **No pause** while recording, only start and stop.
+- **No pause** while recording, only start, stop and cancel.
 - **No recovery after a crash.** If the app closes mid-recording the raw tracks
   remain as `mic.caf`/`system.caf` in the meeting folder, but they are not mixed
   automatically.

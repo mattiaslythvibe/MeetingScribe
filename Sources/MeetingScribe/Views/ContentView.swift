@@ -87,6 +87,7 @@ private struct MeetingRow: View {
 
 private struct RecordControls: View {
     @EnvironmentObject private var store: MeetingStore
+    @State private var confirmCancel = false
 
     var body: some View {
         VStack(spacing: 10) {
@@ -110,6 +111,25 @@ private struct RecordControls: View {
                     .controlSize(.large)
                     .buttonStyle(.borderedProminent)
                     .tint(.red)
+
+                    Button(role: .destructive) {
+                        confirmCancel = true
+                    } label: {
+                        Label("Avbryt och radera", systemImage: "trash")
+                            .frame(maxWidth: .infinity)
+                    }
+                    .controlSize(.regular)
+                    .help("Avbryter inspelningen och raderar den utan att transkribera.")
+                    .confirmationDialog("Avbryta och radera inspelningen?",
+                                        isPresented: $confirmCancel,
+                                        titleVisibility: .visible) {
+                        Button("Radera inspelningen", role: .destructive) {
+                            Task { await store.cancelRecording() }
+                        }
+                        Button("Fortsätt spela in", role: .cancel) {}
+                    } message: {
+                        Text("Ljudet raderas och ingenting transkriberas. Det går inte att ångra.")
+                    }
                 }
             } else {
                 Button {

@@ -254,6 +254,28 @@ final class MeetingStore: ObservableObject {
         }
     }
 
+    /// Stops the running recording and throws it away: no mix, no
+    /// transcription, and the meeting's folder is deleted.
+    func cancelRecording() async {
+        guard isRecording, let session else { return }
+
+        timer?.invalidate()
+        timer = nil
+        isRecording = false
+        level = 0
+        callLevel = 0
+
+        // Stop capture properly so no buffer is written into a deleted folder.
+        _ = await session.stop()
+        self.session = nil
+        let id = recordingMeetingID
+        recordingMeetingID = nil
+
+        if let meeting = meeting(id) {
+            delete(meeting)
+        }
+    }
+
     // MARK: - Transcription
 
     func transcribe(_ meeting: Meeting) async {

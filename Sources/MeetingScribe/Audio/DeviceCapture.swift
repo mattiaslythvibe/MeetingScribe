@@ -219,12 +219,23 @@ final class DeviceCapture: @unchecked Sendable {
                 let count = Int(buffer.frameLength)
                 var sum: Float = 0
                 for i in 0..<count { sum += data[i] * data[i] }
-                let db = 20 * log10(max((sum / Float(count)).squareRoot(), 1e-7))
-                onLevel(max(0, min(1, (db + 50) / 50)))
+                let db = 20 * log10(max((sum / Float(count)).squareRoot(), 1e-9))
+                onLevel(Self.meterLevel(db: db))
             }
         } catch {
             onError?(error)
         }
+    }
+
+    /// Maps a buffer's RMS in dBFS onto the 0...1 meter.
+    ///
+    /// The far end of a call reaches the loopback device very quietly — speech
+    /// at around -55 dBFS is normal (the mixer levels it up afterwards) — so
+    /// the mic meter's -50...0 dB range would leave this meter at zero for the
+    /// whole call. Use -75...-15 dB instead: silence on BlackHole sits below
+    /// -80 dB, quiet call speech lands at about a third, loud speech near full.
+    static func meterLevel(db: Float) -> Float {
+        max(0, min(1, (db + 75) / 60))
     }
 
     private func writeSilence(frames: AVAudioFramePosition, format: AVAudioFormat,

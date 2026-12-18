@@ -217,7 +217,7 @@ button shows, live, whether the Mac is routed for a call (`Audio/CallReadiness.s
 | Input = a real microphone | input is BlackHole or an aggregate containing it, so the call is recorded as *your* voice |
 | Mic input volume ≥ 50 % | apps that auto-adjust the mic (Zoom, Teams) can leave it near 25 %, and the other side of the call then hears you faintly — fix button raises it to 80 % |
 | Play-through running | the app's own monitor (or another process) plays BlackHole on the headset — otherwise you will not hear the far end |
-| Call microphone | during a call: which mic the call uses (the Phone app picks its own under *Video › Mikrofon*, private until the call runs) and whether its input volume is too low |
+| Call microphone | during a call: which mic the call uses (the Phone app picks its own under *Video › Mikrofon*, private until the call runs) and whether its input volume is too low. Red if the call reads BlackHole as its mic: the far end then hears nothing, while your recording sounds fine (it reads the system input). The Phone app can switch to BlackHole by itself once BlackHole becomes the output |
 | Call in progress via BlackHole | the call daemon (`avconferenced`) is actually sending to BlackHole; a call locks to the output that was current when it started |
 
 Output and input problems have a fix button. While recording, only rows that

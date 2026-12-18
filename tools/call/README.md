@@ -82,6 +82,10 @@ Device UIDs come from `bin/audiodev list`.
 
 - **Volume keys** control BlackHole while it is the output, not the headset —
   hence the monitoring gain. Adjust `GAIN` instead.
+- **The other side does not hear you at all**, but the recording has your voice:
+  the call uses BlackHole as its microphone. The Phone app may pick it on its own
+  once BlackHole is the output. Choose your headset under the Phone app's
+  *Video › Mikrofon*; MeetingScribe's checklist shows this as a red row during the call.
 - **The other side hears you faintly**: check the mic's input volume
   (`bin/audiodev input-volume <UID>`, or *System Settings › Sound › Input*).
   Zoom and Teams auto-adjust it and can leave it near 25 %.

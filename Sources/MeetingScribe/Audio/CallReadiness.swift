@@ -293,15 +293,38 @@ final class CallReadiness: ObservableObject {
         }
         if let call {
             // The mic the call itself uses (the Phone app picks its own, under
-            // Video › Mikrofon) decides how loud the other side hears you.
-            let callMics = call.inputDevices.filter {
-                $0 != callDevice && !call.outputDevices.contains($0) && !AudioDevices.isAggregate($0)
+            // Video › Mikrofon) decides what – and how loud – the other side hears.
+            let callMics: [AudioDeviceID]
+            switch Self.classifyCallMicrophone(inputs: call.inputDevices, outputs: call.outputDevices,
+                                               callDevice: callDevice, isAggregate: AudioDevices.isAggregate) {
+            case .loopback(let device):
+                // The Phone app can pick BlackHole as its mic once BlackHole is the
+                // output. The call then sends its own playback back, echo
+                // cancellation removes it and the other side hears silence –
+                // while the recording, which reads the system input, sounds fine.
+                result.append(Check(
+                    id: "callmic", status: .problem,
+                    title: "Samtalets mikrofon: \(AudioDevices.name(device)) – motparten hör dig inte",
+                    detail: "Välj din headset-mikrofon i Telefon-appen › Video › Mikrofon.",
+                    fix: nil, alwaysShow: true))
+                callMics = []
+            case .none:
+                result.append(Check(
+                    id: "callmic", status: .warning,
+                    title: "Samtalet läser ingen mikrofon",
+                    detail: "Motparten hör dig inte, om du inte själv har stängt av mikrofonen i samtalet.",
+                    fix: nil, alwaysShow: true))
+                callMics = []
+            case .microphones(let mics):
+                callMics = mics
             }
             let micNames = callMics.map(AudioDevices.name).joined(separator: ", ")
             let lowMic = callMics.first {
                 (AudioDevices.inputVolume($0) ?? 1) < Self.minInputVolume
             }
-            if let lowMic {
+            if callMics.isEmpty {
+                // Reported above.
+            } else if let lowMic {
                 let volume = Int(((AudioDevices.inputVolume(lowMic) ?? 0) * 100).rounded())
                 result.append(Check(
                     id: "callmic", status: .warning,
@@ -310,7 +333,7 @@ final class CallReadiness: ObservableObject {
             } else {
                 result.append(Check(
                     id: "callmic", status: .ok,
-                    title: "Samtalets mikrofon: \(micNames.isEmpty ? "okänd" : micNames)",
+                    title: "Samtalets mikrofon: \(micNames)",
                     detail: "Den mikrofon motparten hör. Ändras i Telefon-appen › Video › Mikrofon.",
                     fix: nil, alwaysShow: true))
             }
@@ -327,6 +350,29 @@ final class CallReadiness: ObservableObject {
         }
 
         if result != checks { checks = result }
+    }
+
+    enum CallMicrophone: Equatable {
+        /// Real microphones the call reads (never the loopback device).
+        case microphones([AudioDeviceID])
+        /// The call reads only the loopback device: the other side hears the
+        /// call's own playback (cancelled to silence), not you.
+        case loopback(AudioDeviceID)
+        /// The call reads no input at all.
+        case none
+    }
+
+    /// Which microphone the call daemon reads. Pure, so the self-test can cover it.
+    nonisolated static func classifyCallMicrophone(
+        inputs: [AudioDeviceID], outputs: [AudioDeviceID], callDevice: AudioDeviceID,
+        isAggregate: (AudioDeviceID) -> Bool
+    ) -> CallMicrophone {
+        let mics = inputs.filter { $0 != callDevice && !outputs.contains($0) && !isAggregate($0) }
+        if !mics.isEmpty { return .microphones(mics) }
+        if inputs.contains(callDevice) { return .loopback(callDevice) }
+        // An aggregate may or may not hold a mic; name it rather than guess.
+        let aggregates = inputs.filter { !outputs.contains($0) && isAggregate($0) }
+        return aggregates.isEmpty ? .none : .microphones(aggregates)
     }
 }
 

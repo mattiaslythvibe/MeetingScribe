@@ -1,4 +1,5 @@
 import AVFoundation
+import CoreAudio
 import Foundation
 
 /// Headless check of everything that does not need a TCC permission prompt:
@@ -173,6 +174,23 @@ enum SelfTest {
         }
         check("alla möten i biblioteket gick att läsa", broken.isEmpty,
               broken.isEmpty ? "\(decoded) möte(n)" : "trasiga: \(broken.joined(separator: ", "))")
+
+        // 7. Call mode: the call's microphone ---------------------------
+        print("\n[7] Samtalsläge – samtalets mikrofon")
+        do {
+            let blackHole: AudioDeviceID = 90, airPods: AudioDeviceID = 3652, aggregate: AudioDeviceID = 195
+            func classify(_ inputs: [AudioDeviceID], _ outputs: [AudioDeviceID]) -> CallReadiness.CallMicrophone {
+                CallReadiness.classifyCallMicrophone(inputs: inputs, outputs: outputs, callDevice: blackHole,
+                                                     isAggregate: { $0 == aggregate })
+            }
+            // 2026-12-18: the Phone app read BlackHole as its mic; the other side heard nothing.
+            check("BlackHole som samtalsmikrofon är fel", classify([blackHole], [blackHole]) == .loopback(blackHole))
+            check("AirPods som samtalsmikrofon är ok", classify([airPods], [blackHole]) == .microphones([airPods]))
+            check("AirPods bredvid BlackHole räknas som AirPods",
+                  classify([airPods, blackHole], [blackHole]) == .microphones([airPods]))
+            check("ingen ingång alls", classify([], [blackHole]) == .none)
+            check("en sammanslagen enhet visas med namn", classify([aggregate], [blackHole]) == .microphones([aggregate]))
+        }
 
         print(failures == 0 ? "\nAlla kontroller gick igenom."
                             : "\n\(failures) kontroll(er) misslyckades.")

@@ -1,5 +1,6 @@
 import AVFoundation
 import CoreAudio
+import os
 
 /// Plays the loopback device (BlackHole) on the headset so you hear a call
 /// that is routed into BlackHole for recording — the in-app version of
@@ -11,12 +12,12 @@ import CoreAudio
 /// control BlackHole rather than the headset while BlackHole is the output.
 final class CallMonitor: @unchecked Sendable {
 
+    static let log = Logger(subsystem: "se.gradientvibe.meetingscribe", category: "callmode")
+
     private let lock = NSLock()
-    private var inEngine: AVAudioEngine?
-    private var outEngine: AVAudioEngine?
-    private var startedAt = Date.distantPast
+    private var reader: HALUnit?
+    private var writer: HALUnit?
     private let ring = StereoRing(frames: 48_000)
-    private var observer: NSObjectProtocol?
 
     private(set) var loopbackUID = ""
     private(set) var headsetUID = ""
@@ -24,9 +25,16 @@ final class CallMonitor: @unchecked Sendable {
 
     var isRunning: Bool {
         lock.lock(); defer { lock.unlock() }
-        return (inEngine?.isRunning ?? false) && (outEngine?.isRunning ?? false)
+        return (reader?.isRunning ?? false) && (writer?.isRunning ?? false)
     }
 
+    /// Both sides use a bare HAL unit pinned to one device, never AVAudioEngine.
+    /// An engine's input node opens the *default* devices as an aggregate – the
+    /// AirPods mic once call mode has made it the system input – and often
+    /// refuses the switch to BlackHole ('nope'); its output node keeps falling
+    /// back to the default output. Each restart on the AirPods makes macOS take
+    /// them over as the output, the watchdog routes back to BlackHole, the
+    /// engines reconfigure and restart, and the Mac flips output every second.
     func start(loopbackUID: String, headsetUID: String, gainDB: Float) throws {
         stop()
         lock.lock()
@@ -42,86 +50,44 @@ final class CallMonitor: @unchecked Sendable {
             throw DeviceCapture.CaptureError.deviceNotFound(headsetUID)
         }
 
-        let ie = AVAudioEngine()
-        try select(input, on: ie.inputNode.audioUnit)
-        let hardware = ie.inputNode.inputFormat(forBus: 0)
-        guard let tapFormat = AVAudioFormat(standardFormatWithSampleRate: hardware.sampleRate,
-                                            channels: max(1, hardware.channelCount)),
-              let playFormat = AVAudioFormat(standardFormatWithSampleRate: hardware.sampleRate,
-                                             channels: 2)
-        else { throw DeviceCapture.CaptureError.cannotSelectDevice(-1) }
         let ring = self.ring
-        ie.inputNode.installTap(onBus: 0, bufferSize: 256, format: tapFormat) { buffer, _ in
-            guard let ch = buffer.floatChannelData else { return }
-            let right = buffer.format.channelCount > 1 ? ch[1] : ch[0]
-            ring.write(ch[0], right, Int(buffer.frameLength))
+        let reader = try HALUnit(device: input, direction: .input, channels: 2) { l, r, n in
+            ring.write(l, r, n)
         }
-
-        let oe = AVAudioEngine()
-        try select(output, on: oe.outputNode.audioUnit)
-        let maxGain = self.gain
-        let agc = AutoGain(maxGain: maxGain, sampleRate: Float(playFormat.sampleRate))
-        let source = AVAudioSourceNode(format: playFormat) { _, _, frames, list -> OSStatus in
-            let buffers = UnsafeMutableAudioBufferListPointer(list)
-            guard let l = buffers[0].mData?.assumingMemoryBound(to: Float.self),
-                  let r = (buffers.count > 1 ? buffers[1] : buffers[0]).mData?
-                    .assumingMemoryBound(to: Float.self) else { return noErr }
-            let n = Int(frames)
+        let agc = AutoGain(maxGain: gain, sampleRate: Float(reader.sampleRate))
+        let writer = try HALUnit(device: output, direction: .output, channels: 2,
+                                 sampleRate: reader.sampleRate) { l, r, n in
             ring.read(l, r, n)
             let gain = agc.gain(forBlock: l, r, n)
             for i in 0..<n {
                 l[i] = softLimit(l[i] * gain)
-                if r != l { r[i] = softLimit(r[i] * gain) }
+                r[i] = softLimit(r[i] * gain)
             }
-            return noErr
         }
-        oe.attach(source)
-        oe.connect(source, to: oe.mainMixerNode, format: playFormat)
-
-        try ie.start()
-        do { try oe.start() } catch { ie.stop(); throw error }
+        do {
+            try reader.start()
+            try writer.start()
+        } catch {
+            Self.log.error("monitor: start failed: \(String(describing: error), privacy: .public)")
+            reader.stop(); writer.stop()
+            throw error
+        }
+        Self.log.notice("monitor: started \(loopbackUID, privacy: .public) -> \(headsetUID, privacy: .public)")
 
         lock.lock()
-        inEngine = ie
-        outEngine = oe
-        startedAt = Date()
+        self.reader = reader
+        self.writer = writer
         lock.unlock()
-
-        // A device switching profile (AirPods going into call mode) stops the
-        // engines; the owner's watchdog notices via isRunning and restarts us.
-        observer = NotificationCenter.default.addObserver(
-            forName: .AVAudioEngineConfigurationChange, object: nil, queue: nil
-        ) { [weak self] note in
-            guard let self, let engine = note.object as? AVAudioEngine else { return }
-            self.lock.lock()
-            let ours = engine === self.inEngine || engine === self.outEngine
-            let settling = Date().timeIntervalSince(self.startedAt) < 2
-            self.lock.unlock()
-            // Selecting devices on fresh engines posts changes of its own.
-            if ours, !settling { engine.stop() }
-        }
     }
 
     func stop() {
-        if let observer { NotificationCenter.default.removeObserver(observer) }
-        observer = nil
         lock.lock()
-        let ie = inEngine, oe = outEngine
-        inEngine = nil
-        outEngine = nil
+        let reader = self.reader, writer = self.writer
+        self.reader = nil
+        self.writer = nil
         lock.unlock()
-        ie?.inputNode.removeTap(onBus: 0)
-        ie?.stop()
-        oe?.stop()
-    }
-
-    private func select(_ device: AudioDeviceID, on unit: AudioUnit?) throws {
-        guard let unit else { throw DeviceCapture.CaptureError.cannotSelectDevice(-1) }
-        var id = device
-        let status = AudioUnitSetProperty(unit, kAudioOutputUnitProperty_CurrentDevice,
-                                          kAudioUnitScope_Global, 0, &id,
-                                          UInt32(MemoryLayout<AudioDeviceID>.size))
-        guard status == noErr else { throw DeviceCapture.CaptureError.cannotSelectDevice(status) }
+        reader?.stop()
+        writer?.stop()
     }
 }
 
@@ -159,6 +125,159 @@ private final class AutoGain: @unchecked Sendable {
     let a = abs(x)
     if a <= 0.5 { return x }
     return (x < 0 ? -1 : 1) * (0.5 + 0.5 * tanhf((a - 0.5) / 0.5))
+}
+
+/// A bare HAL output unit pinned to one device, for input or output only, with
+/// non-interleaved stereo Float32 on the app side. Unlike AVAudioEngine it never
+/// opens or follows the default devices.
+private final class HALUnit: @unchecked Sendable {
+    enum Direction { case input, output }
+    typealias Block = (UnsafeMutablePointer<Float>, UnsafeMutablePointer<Float>, Int) -> Void
+
+    private var unit: AudioUnit?
+    private let device: AudioDeviceID
+    private let direction: Direction
+    private let channels: Int
+    private let block: Block
+    let sampleRate: Double
+    private var left = [Float](repeating: 0, count: 8192)
+    private var right = [Float](repeating: 0, count: 8192)
+
+    /// `sampleRate` nil: use the device's own rate.
+    init(device: AudioDeviceID, direction: Direction, channels: Int,
+         sampleRate: Double? = nil, block: @escaping Block) throws {
+        self.device = device
+        self.direction = direction
+        self.block = block
+        var desc = AudioComponentDescription(
+            componentType: kAudioUnitType_Output, componentSubType: kAudioUnitSubType_HALOutput,
+            componentManufacturer: kAudioUnitManufacturer_Apple, componentFlags: 0, componentFlagsMask: 0)
+        guard let component = AudioComponentFindNext(nil, &desc) else {
+            throw DeviceCapture.CaptureError.cannotSelectDevice(-1)
+        }
+        var made: AudioUnit?
+        try Self.check(AudioComponentInstanceNew(component, &made))
+        guard let unit = made else { throw DeviceCapture.CaptureError.cannotSelectDevice(-1) }
+        self.unit = unit
+
+        // Element 1 is the input side, element 0 the output side.
+        var inOn: UInt32 = direction == .input ? 1 : 0
+        var outOn: UInt32 = direction == .output ? 1 : 0
+        try Self.check(AudioUnitSetProperty(unit, kAudioOutputUnitProperty_EnableIO,
+                                            kAudioUnitScope_Input, 1, &inOn, 4))
+        try Self.check(AudioUnitSetProperty(unit, kAudioOutputUnitProperty_EnableIO,
+                                            kAudioUnitScope_Output, 0, &outOn, 4))
+        var id = device
+        try Self.check(AudioUnitSetProperty(unit, kAudioOutputUnitProperty_CurrentDevice,
+                                            kAudioUnitScope_Global, 0, &id, 4))
+
+        // The device-facing side carries the hardware format.
+        var hardware = AudioStreamBasicDescription()
+        var size = UInt32(MemoryLayout<AudioStreamBasicDescription>.size)
+        let hardwareScope = direction == .input ? kAudioUnitScope_Input : kAudioUnitScope_Output
+        let element: AudioUnitElement = direction == .input ? 1 : 0
+        try Self.check(AudioUnitGetProperty(unit, kAudioUnitProperty_StreamFormat,
+                                            hardwareScope, element, &hardware, &size))
+        let rate = sampleRate ?? (hardware.mSampleRate > 0 ? hardware.mSampleRate : 48_000)
+        self.sampleRate = rate
+        // Input: take one or two channels from the device. Output: always stereo.
+        self.channels = direction == .input
+            ? max(1, min(channels, Int(hardware.mChannelsPerFrame))) : channels
+
+        var client = AudioStreamBasicDescription(
+            mSampleRate: rate, mFormatID: kAudioFormatLinearPCM,
+            mFormatFlags: kAudioFormatFlagIsFloat | kAudioFormatFlagIsPacked | kAudioFormatFlagIsNonInterleaved,
+            mBytesPerPacket: 4, mFramesPerPacket: 1, mBytesPerFrame: 4,
+            mChannelsPerFrame: UInt32(self.channels), mBitsPerChannel: 32, mReserved: 0)
+        let clientScope = direction == .input ? kAudioUnitScope_Output : kAudioUnitScope_Input
+        try Self.check(AudioUnitSetProperty(unit, kAudioUnitProperty_StreamFormat,
+                                            clientScope, element, &client, size))
+
+        var callback = AURenderCallbackStruct(
+            inputProc: { refCon, flags, time, bus, frames, data in
+                let me = Unmanaged<HALUnit>.fromOpaque(refCon).takeUnretainedValue()
+                return me.direction == .input
+                    ? me.pull(flags, time, bus, frames)
+                    : me.fill(frames, data)
+            },
+            inputProcRefCon: Unmanaged.passUnretained(self).toOpaque())
+        try Self.check(AudioUnitSetProperty(
+            unit, direction == .input ? kAudioOutputUnitProperty_SetInputCallback
+                                      : kAudioUnitProperty_SetRenderCallback,
+            direction == .input ? kAudioUnitScope_Global : kAudioUnitScope_Input, 0,
+            &callback, UInt32(MemoryLayout<AURenderCallbackStruct>.size)))
+        try Self.check(AudioUnitInitialize(unit))
+    }
+
+    func start() throws {
+        guard let unit else { return }
+        try Self.check(AudioOutputUnitStart(unit))
+    }
+
+    /// Running, and the device is still there (AirPods can go away).
+    var isRunning: Bool {
+        guard let unit else { return false }
+        var running: UInt32 = 0
+        var size = UInt32(4)
+        guard AudioUnitGetProperty(unit, kAudioOutputUnitProperty_IsRunning,
+                                   kAudioUnitScope_Global, 0, &running, &size) == noErr,
+              running != 0 else { return false }
+        var alive: UInt32 = 0
+        var a = AudioObjectPropertyAddress(mSelector: kAudioDevicePropertyDeviceIsAlive,
+                                           mScope: kAudioObjectPropertyScopeGlobal,
+                                           mElement: kAudioObjectPropertyElementMain)
+        size = 4
+        return AudioObjectGetPropertyData(device, &a, 0, nil, &size, &alive) == noErr && alive != 0
+    }
+
+    func stop() {
+        guard let unit else { return }
+        self.unit = nil
+        AudioOutputUnitStop(unit)
+        AudioUnitUninitialize(unit)
+        AudioComponentInstanceDispose(unit)
+    }
+
+    /// Input callback: render the device's audio into our buffers, hand it on.
+    private func pull(_ flags: UnsafeMutablePointer<AudioUnitRenderActionFlags>,
+                      _ time: UnsafePointer<AudioTimeStamp>, _ bus: UInt32,
+                      _ frames: UInt32) -> OSStatus {
+        guard let unit, Int(frames) <= left.count else { return noErr }
+        let n = Int(frames)
+        return left.withUnsafeMutableBufferPointer { l in
+            right.withUnsafeMutableBufferPointer { r in
+                guard let lp = l.baseAddress, let rp = r.baseAddress else { return noErr }
+                let list = AudioBufferList.allocate(maximumBuffers: channels)
+                defer { list.unsafeMutablePointer.deallocate() }
+                list[0] = AudioBuffer(mNumberChannels: 1, mDataByteSize: UInt32(n * 4), mData: lp)
+                if channels > 1 {
+                    list[1] = AudioBuffer(mNumberChannels: 1, mDataByteSize: UInt32(n * 4), mData: rp)
+                }
+                let status = AudioUnitRender(unit, flags, time, bus, frames, list.unsafeMutablePointer)
+                guard status == noErr else { return status }
+                if channels == 1 { rp.update(from: lp, count: n) }
+                block(lp, rp, n)
+                return noErr
+            }
+        }
+    }
+
+    /// Render callback: let the block fill the device's buffers.
+    private func fill(_ frames: UInt32, _ data: UnsafeMutablePointer<AudioBufferList>?) -> OSStatus {
+        guard let data else { return noErr }
+        let buffers = UnsafeMutableAudioBufferListPointer(data)
+        guard let l = buffers[0].mData?.assumingMemoryBound(to: Float.self),
+              let r = (buffers.count > 1 ? buffers[1] : buffers[0]).mData?
+                .assumingMemoryBound(to: Float.self) else { return noErr }
+        block(l, r, Int(frames))
+        return noErr
+    }
+
+    private static func check(_ status: OSStatus) throws {
+        guard status == noErr else { throw DeviceCapture.CaptureError.cannotSelectDevice(status) }
+    }
+
+    deinit { stop() }
 }
 
 /// Interleaved stereo ring buffer, guarded by a lock; keeps latency below ~150 ms.

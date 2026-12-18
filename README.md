@@ -176,6 +176,20 @@ restarted. Unticking call mode, or quitting, stops the monitor and gives the
 output back to the headset. If `tools/call/start.command` is already
 monitoring, the app does not start a second monitor.
 
+The monitor reads BlackHole and plays the headset through two bare HAL units,
+each pinned to its own device — not `AVAudioEngine`. An engine's input node
+opens the *default* devices as an aggregate, which means the AirPods mic once
+call mode has made it the system input, and its output node falls back to the
+default output. Each start on the AirPods then made macOS take them over as
+the output. The watchdog routed back to BlackHole, the engines reconfigured and
+restarted, and the output flipped about once a second: the checklist kept
+switching between green and *Ingen medhörning*. Routing and monitor restarts
+are logged to the unified log (category `callmode`):
+
+```bash
+/usr/bin/log stream --predicate 'subsystem == "se.gradientvibe.meetingscribe" AND category == "callmode"'
+```
+
 **Level matching.** In call mode both tracks are brought to the same speech
 loudness before mixing (`AudioMixer`): each track's speech level — the
 median of the densest 15 dB band among the 100 ms RMS windows that lie 15 dB

@@ -126,6 +126,7 @@ final class CallReadiness: ObservableObject {
                     AudioDevices.setDefault(mic, input: true)
                 }
                 AudioDevices.setDefault(callDevice, input: false)
+                CallMonitor.log.notice("route: output was \(AudioDevices.name(output), privacy: .public), set back to \(AudioDevices.name(callDevice), privacy: .public)")
                 lastAction = initial ? nil : "Utgången hade bytts till \(AudioDevices.name(output)) – kopplade om till \(AudioDevices.name(callDevice))."
             }
         }
@@ -148,11 +149,13 @@ final class CallReadiness: ObservableObject {
         guard !current, Date().timeIntervalSince(lastMonitorAttempt) > 2 else { return }
         lastMonitorAttempt = Date()
         monitorStarts += 1
+        CallMonitor.log.notice("monitor: (re)start #\(self.monitorStarts, privacy: .public), was running=\(self.monitor.isRunning, privacy: .public)")
         do {
             try monitor.start(loopbackUID: callDeviceUID, headsetUID: headsetUID, gainDB: monitorGainDB)
             monitorError = nil
         } catch {
             monitorError = error.localizedDescription
+            CallMonitor.log.error("monitor: start failed: \(String(describing: error), privacy: .public)")
         }
     }
 
